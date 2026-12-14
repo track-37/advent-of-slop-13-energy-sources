@@ -1105,6 +1105,7 @@ function cardHeader(dotColor: string, title: string, target: NonNullable<Target>
     close.title = 'Unpin';
     close.addEventListener('click', () => {
       pinned = null;
+      pinPos = null;
       updateCard();
       requestDraw();
     });
@@ -1182,9 +1183,11 @@ function updateCard(): void {
 function positionCard(): void {
   const w = card.offsetWidth;
   const h = card.offsetHeight;
-  let x = hoverX + 16;
-  let y = hoverY + 14;
-  if (x + w > viewW - 8) x = hoverX - 16 - w;
+  // Pinned cards are frozen at their pin position; only hover cards follow.
+  const base = pinned !== null && pinPos !== null ? pinPos : { x: hoverX, y: hoverY };
+  let x = base.x + 16;
+  let y = base.y + 14;
+  if (x + w > viewW - 8) x = base.x - 16 - w;
   if (y + h > viewH - 8) y = viewH - 8 - h;
   if (x < 8) x = 8;
   if (y < 8) y = 8;
@@ -1199,6 +1202,7 @@ const pointers = new Map<number, { x: number; y: number }>();
 let dragging = false;
 let pinchDist = 0;
 let pinned: Target = null;
+let pinPos: { x: number; y: number } | null = null;
 let downInfo: { x: number; y: number; t: number } | null = null;
 
 canvas.addEventListener('pointerdown', (event) => {
@@ -1256,8 +1260,8 @@ canvas.addEventListener('pointermove', (event) => {
     hoverLine = nextLine;
     canvas.classList.toggle('hovering', anyHover);
     requestDraw();
-    updateCard();
-  } else if (anyHover) {
+    if (pinned === null) updateCard();
+  } else if (anyHover && pinned === null) {
     positionCard();
   }
 });
@@ -1273,9 +1277,17 @@ function endPointer(event: PointerEvent): void {
     if (moved < 6 && performance.now() - down.t < 500) {
       const rect = canvas.getBoundingClientRect();
       const target = pickTarget(event.clientX - rect.left, event.clientY - rect.top);
-      if (target === null) pinned = null;
-      else if (pinned !== null && pinned.kind === target.kind && pinned.index === target.index) pinned = null;
-      else pinned = target;
+      if (target === null) {
+        pinned = null;
+        pinPos = null;
+      } else if (pinned !== null && pinned.kind === target.kind && pinned.index === target.index) {
+        pinned = null;
+        pinPos = null;
+      } else {
+        pinned = target;
+        // A pinned card stays where it was pinned: it never follows the cursor.
+        pinPos = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      }
       updateCard();
       requestDraw();
     }
@@ -1305,6 +1317,7 @@ canvas.addEventListener('pointerleave', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && pinned !== null) {
     pinned = null;
+    pinPos = null;
     updateCard();
     requestDraw();
   }
