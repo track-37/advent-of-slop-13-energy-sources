@@ -274,8 +274,10 @@ function buildLegend(): void {
   const grids = document.createElement('div');
   grids.className = 'grids';
   for (const key of ['east', 'west', 'ercot']) {
-    const chip = document.createElement('span');
-    chip.className = 'chip';
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip toggle';
+    chip.setAttribute('aria-pressed', 'true');
     const swatch = document.createElement('span');
     swatch.className = 'swatch';
     const tint = GRID_TINTS[key];
@@ -283,18 +285,38 @@ function buildLegend(): void {
       key === 'east' ? 'rgba(148, 163, 184, 0.35)' : (tint?.fill ?? 'rgba(148,163,184,0.35)');
     swatch.style.border = `1px solid ${key === 'east' ? 'rgba(148,163,184,0.5)' : (tint?.stroke ?? 'transparent')}`;
     chip.append(swatch, GRID_LABELS[key] ?? key);
+    chip.addEventListener('click', () => {
+      const off = hiddenGrids.has(key);
+      if (off) hiddenGrids.delete(key);
+      else hiddenGrids.add(key);
+      chip.setAttribute('aria-pressed', String(off));
+      chip.classList.toggle('off', !off);
+      refreshHint();
+      requestDraw();
+    });
     grids.append(chip);
   }
 
   const typesRow = document.createElement('div');
   typesRow.className = 'types';
   for (const [type] of types) {
-    const chip = document.createElement('span');
-    chip.className = 'chip';
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip toggle';
+    chip.setAttribute('aria-pressed', 'true');
     const dot = document.createElement('span');
     dot.className = 'dot';
     dot.style.background = TYPE_COLORS[type] ?? '#94a3b8';
     chip.append(dot, TYPE_LABELS[type] ?? type);
+    chip.addEventListener('click', () => {
+      const off = hiddenTypes.has(type);
+      if (off) hiddenTypes.delete(type);
+      else hiddenTypes.add(type);
+      chip.setAttribute('aria-pressed', String(off));
+      chip.classList.toggle('off', !off);
+      refreshHint();
+      requestDraw();
+    });
     typesRow.append(chip);
   }
 
@@ -317,9 +339,30 @@ function buildLegend(): void {
 
   const hint = document.createElement('span');
   hint.className = 'hint';
+  hint.id = 'hint';
   hint.textContent = 'Dot size = nameplate capacity';
   legend.append(grids, typesRow, lineRow, hint);
   legend.hidden = false;
+  refreshHint();
+}
+
+const hiddenTypes = new Set<string>();
+const hiddenGrids = new Set<string>();
+
+function refreshHint(): void {
+  const hint = document.getElementById('hint');
+  if (hint === null) return;
+  const visible = plants.filter(
+    (p) => !hiddenTypes.has(p.t) && !hiddenGrids.has(p.g),
+  ).length;
+  hint.textContent =
+    visible === plants.length
+      ? 'Dot size = nameplate capacity · click a chip to hide it'
+      : `Showing ${visible.toLocaleString('en-US')} of ${plants.length.toLocaleString('en-US')} plants · click a chip to toggle it`;
+}
+
+function plantVisible(plant: PlantRecord): boolean {
+  return !hiddenTypes.has(plant.t) && !hiddenGrids.has(plant.g);
 }
 
 // ---------------------------------------------------------------------------
@@ -805,7 +848,7 @@ function draw(): void {
     const y = sy(plantXY[i * 2 + 1] as number);
     if (y < -margin || y > viewH + margin) continue;
     const plant = plants[i];
-    if (plant === undefined) continue;
+    if (plant === undefined || !plantVisible(plant)) continue;
     const r = radiusFor(plant.mw);
     const blend = iconGate * Math.min(1, Math.max(0, (r * grow - 3.5) / 3));
     if (blend > 0.02) {
@@ -1057,6 +1100,8 @@ canvas.addEventListener('pointermove', (event) => {
   let plantBest = -1;
   let plantD = Infinity;
   for (let i = 0; i < plants.length; i++) {
+    const candidate = plants[i];
+    if (candidate === undefined || !plantVisible(candidate)) continue;
     const dx = sx(plantXY[i * 2] as number) - mx;
     if (dx > 24 || dx < -24) continue;
     const dy = sy(plantXY[i * 2 + 1] as number) - my;
@@ -1213,6 +1258,8 @@ loadData()
         let plantBest = -1;
         let plantD = Infinity;
         for (let i = 0; i < plants.length; i++) {
+          const candidate = plants[i];
+          if (candidate === undefined || !plantVisible(candidate)) continue;
           const dx = sx(plantXY[i * 2] as number) - x;
           if (dx > 24 || dx < -24) continue;
           const dy = sy(plantXY[i * 2 + 1] as number) - y;

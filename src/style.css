@@ -83,6 +83,24 @@ header p strong {
   border-radius: 0.6rem;
   background: rgba(7, 11, 20, 0.72);
   backdrop-filter: blur(6px);
+  pointer-events: auto;
+}
+
+#legend .chip.toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+#legend .chip.toggle:hover {
+  text-decoration: underline;
+}
+
+#legend .chip.toggle.off {
+  opacity: 0.35;
 }
 
 #legend .grids,
