@@ -1,4 +1,606 @@
-// The page starts here. This line only shows that it is published.
+// Day 13 — Energy sources. An interactive map of every operating power plant in
+// the lower 48, grouped into the three great American grids.
+import './style.css';
+
+interface PlantRecord {
+  id: number;
+  n: string;
+  t: string;
+  mw: number;
+  y: number | null;
+  m: number | null;
+  lat: number;
+  lon: number;
+  st: string;
+  u: string;
+  g: string;
+}
+
+interface PlantsFile {
+  asOf: string;
+  plants: PlantRecord[];
+}
+
+interface StateRecord {
+  name: string;
+  abbr: string;
+  rings: number[][];
+}
+
+interface MapFile {
+  states: StateRecord[];
+  nation: number[][];
+  ercot: number[][];
+  west: number[][];
+  bounds: number[];
+}
+
+// Display type -> colour. Shared with the legend.
+const TYPE_COLORS: Record<string, string> = {
+  coal: '#9aa3af',
+  gas: '#fb923c',
+  oil: '#b45309',
+  hydro: '#3b82f6',
+  pumped: '#818cf8',
+  nuclear: '#c084fc',
+  solar: '#facc15',
+  wind: '#22d3ee',
+  geothermal: '#f87171',
+  battery: '#34d399',
+  biomass: '#a3e635',
+  other: '#64748b',
+};
+
+const TYPE_LABELS: Record<string, string> = {
+  coal: 'Coal',
+  gas: 'Natural gas',
+  oil: 'Oil',
+  hydro: 'Hydro',
+  pumped: 'Pumped storage',
+  nuclear: 'Nuclear',
+  solar: 'Solar',
+  wind: 'Wind',
+  geothermal: 'Geothermal',
+  battery: 'Batteries',
+  biomass: 'Bioenergy',
+  other: 'Other',
+};
+
+const GRID_LABELS: Record<string, string> = {
+  east: 'Eastern Interconnection',
+  west: 'Western Interconnection',
+  ercot: 'ERCOT (Texas)',
+};
+
+const GRID_TINTS: Record<string, { fill: string; stroke: string }> = {
+  west: { fill: 'rgba(52, 211, 153, 0.055)', stroke: 'rgba(52, 211, 153, 0.32)' },
+  ercot: { fill: 'rgba(250, 204, 21, 0.06)', stroke: 'rgba(250, 204, 21, 0.35)' },
+};
+
+// ---------------------------------------------------------------------------
+// Albers equal-area conic projection for the lower 48.
+// Standard parallels 29.5°N / 45.5°N, central meridian 96°W.
+// Screen y grows downwards, so the projection flips y.
+// ---------------------------------------------------------------------------
+const D2R = Math.PI / 180;
+const P1 = 29.5 * D2R;
+const P2 = 45.5 * D2R;
+const LAM0 = -96 * D2R;
+const N_ALBERS = (Math.sin(P1) + Math.sin(P2)) / 2;
+const C_ALBERS = Math.cos(P1) ** 2 + 2 * N_ALBERS * Math.sin(P1);
+const RHO0 = Math.sqrt(C_ALBERS - 2 * N_ALBERS * Math.sin(37.5 * D2R)) / N_ALBERS;
+
+function project(lon: number, lat: number): [number, number] {
+  const rho = Math.sqrt(Math.max(0, C_ALBERS - 2 * N_ALBERS * Math.sin(lat * D2R))) / N_ALBERS;
+  const theta = N_ALBERS * (lon * D2R - LAM0);
+  return [rho * Math.sin(theta), -(RHO0 - rho * Math.cos(theta))];
+}
+
+// A flat [x0, y0, x1, y1, ...] ring of lon/lat, projected once into a Float32Array.
+function projectRing(ring: number[]): Float32Array {
+  const out = new Float32Array(ring.length);
+  for (let i = 0; i < ring.length; i += 2) {
+    const [x, y] = project(ring[i] as number, ring[i + 1] as number);
+    out[i] = x;
+    out[i + 1] = y;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Page scaffolding.
+// ---------------------------------------------------------------------------
 const app = document.querySelector<HTMLElement>('#app');
 if (app === null) throw new Error('Missing #app in index.html');
-app.textContent = 'Nothing here yet.';
+
+const canvas = document.createElement('canvas');
+canvas.id = 'map';
+app.append(canvas);
+const context = canvas.getContext('2d');
+if (context === null) throw new Error('Canvas 2D unavailable');
+const ctx: CanvasRenderingContext2D = context;
+
+const header = document.createElement('header');
+header.className = 'overlay';
+const title = document.createElement('h1');
+title.textContent = 'Energy sources';
+const subtitle = document.createElement('p');
+subtitle.textContent = 'Loading the grid…';
+header.append(title, subtitle);
+app.append(header);
+
+const legend = document.createElement('div');
+legend.id = 'legend';
+legend.className = 'overlay';
+legend.hidden = true;
+app.append(legend);
+
+const status = document.createElement('div');
+status.id = 'status';
+status.className = 'overlay';
+status.textContent = 'Loading the grid…';
+app.append(status);
+
+// ---------------------------------------------------------------------------
+// Data.
+// ---------------------------------------------------------------------------
+let plants: PlantRecord[] = [];
+let plantXY = new Float64Array(0); // projected [x, y] pairs
+let stateRings: Float32Array[] = [];
+let nationRings: Float32Array[] = [];
+let ercotRings: Float32Array[] = [];
+let westRings: Float32Array[] = [];
+let mapBounds: [number, number, number, number] = [-125, 24, -66, 50];
+let westLabel: [number, number] = [-117, 40];
+let ercotLabel: [number, number] = [-99, 31];
+let eastLabel: [number, number] = [-95, 37];
+
+async function loadData(): Promise<void> {
+  const [plantsRes, mapRes] = await Promise.all([
+    fetch('./data/plants.json'),
+    fetch('./data/map.json'),
+  ]);
+  if (!plantsRes.ok) throw new Error(`plants.json: HTTP ${plantsRes.status}`);
+  if (!mapRes.ok) throw new Error(`map.json: HTTP ${mapRes.status}`);
+  const plantsFile = (await plantsRes.json()) as PlantsFile;
+  const map = (await mapRes.json()) as MapFile;
+
+  plants = plantsFile.plants;
+  plantXY = new Float64Array(plants.length * 2);
+  plants.forEach((plant, i) => {
+    const [x, y] = project(plant.lon, plant.lat);
+    plantXY[i * 2] = x;
+    plantXY[i * 2 + 1] = y;
+  });
+
+  stateRings = map.states.flatMap((state) => state.rings.map(projectRing));
+  nationRings = map.nation.map(projectRing);
+  ercotRings = map.ercot.map(projectRing);
+  westRings = map.west.map(projectRing);
+  const b = map.bounds;
+  mapBounds = [b[0] as number, b[1] as number, b[2] as number, b[3] as number];
+
+  // Region labels sit at the centre of each footprint.
+  const centre = (rings: Float32Array[]): [number, number] => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const ring of rings) {
+      for (let i = 0; i < ring.length; i += 2) {
+        const x = ring[i] as number;
+        const y = ring[i + 1] as number;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+    return [(x0 + x1) / 2, (y0 + y1) / 2];
+  };
+  westLabel = centre(westRings);
+  ercotLabel = centre(ercotRings);
+  eastLabel = centre(nationRings);
+  // Nudge the eastern label away from the western one.
+  eastLabel = [eastLabel[0] + 0.9, eastLabel[1] + 0.35];
+
+  const gw = plants.reduce((sum, plant) => sum + plant.mw, 0) / 1000;
+  const asOf = new Date(plantsFile.asOf + 'T00:00:00Z');
+  const asOfText = asOf.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  subtitle.textContent = '';
+  const strong = document.createElement('strong');
+  strong.textContent =
+    `${plants.length.toLocaleString('en-US')} operating plants · ${gw.toFixed(0)} GW nameplate`;
+  subtitle.append(
+    strong,
+    document.createTextNode(
+      ` — every utility-scale power plant in the lower 48, from EIA-860 data as of ${asOfText}. Scroll to zoom, drag to pan, hover a plant for its story.`,
+    ),
+  );
+
+  buildLegend();
+}
+
+function buildLegend(): void {
+  const counts = new Map<string, number>();
+  for (const plant of plants) counts.set(plant.t, (counts.get(plant.t) ?? 0) + 1);
+  const types = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+
+  const grids = document.createElement('div');
+  grids.className = 'grids';
+  for (const key of ['east', 'west', 'ercot']) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    const tint = GRID_TINTS[key];
+    swatch.style.background =
+      key === 'east' ? 'rgba(148, 163, 184, 0.35)' : (tint?.fill ?? 'rgba(148,163,184,0.35)');
+    swatch.style.border = `1px solid ${key === 'east' ? 'rgba(148,163,184,0.5)' : (tint?.stroke ?? 'transparent')}`;
+    chip.append(swatch, GRID_LABELS[key] ?? key);
+    grids.append(chip);
+  }
+
+  const typesRow = document.createElement('div');
+  typesRow.className = 'types';
+  for (const [type] of types) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = TYPE_COLORS[type] ?? '#94a3b8';
+    chip.append(dot, TYPE_LABELS[type] ?? type);
+    typesRow.append(chip);
+  }
+
+  const hint = document.createElement('span');
+  hint.className = 'hint';
+  hint.textContent = 'Dot size = nameplate capacity';
+  legend.append(grids, typesRow, hint);
+  legend.hidden = false;
+}
+
+// ---------------------------------------------------------------------------
+// View: scale + translation from projected space to screen pixels.
+// ---------------------------------------------------------------------------
+let viewW = 1;
+let viewH = 1;
+let dpr = 1;
+let k = 1; // pixels per projected unit
+let tx = 0;
+let ty = 0;
+let kFit = 1;
+let interacted = false;
+
+function resize(): void {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (w === 0 || h === 0) return;
+  dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  viewW = w;
+  viewH = h;
+  if (!interacted) {
+    fit();
+  } else {
+    // Keep the projected centre stable across resizes.
+    const cx = (viewW / 2 - tx) / k;
+    const cy = (viewH / 2 - ty) / k;
+    tx = w / 2 - cx * k;
+    ty = h / 2 - cy * k;
+  }
+  requestDraw();
+}
+
+function fit(): void {
+  const [x0, y0, x1, y1] = mapBounds;
+  // The bounds are lon/lat; project their corners to get the projected extent.
+  let px0 = Infinity;
+  let py0 = Infinity;
+  let px1 = -Infinity;
+  let py1 = -Infinity;
+  for (const [lon, lat] of [
+    [x0, y0],
+    [x1, y0],
+    [x0, y1],
+    [x1, y1],
+  ]) {
+    const [px, py] = project(lon as number, lat as number);
+    if (px < px0) px0 = px;
+    if (px > px1) px1 = px;
+    if (py < py0) py0 = py;
+    if (py > py1) py1 = py;
+  }
+  const bw = px1 - px0;
+  const bh = py1 - py0;
+  if (bw <= 0 || bh <= 0) return;
+  const pad = 0.94;
+  kFit = Math.min((viewW * pad) / bw, (viewH * pad) / bh);
+  k = kFit;
+  const cx = (px0 + px1) / 2;
+  const cy = (py0 + py1) / 2;
+  tx = viewW / 2 - cx * k;
+  ty = viewH / 2 - cy * k;
+}
+
+const sx = (x: number): number => x * k + tx;
+const sy = (y: number): number => y * k + ty;
+
+// ---------------------------------------------------------------------------
+// Drawing.
+// ---------------------------------------------------------------------------
+let drawQueued = false;
+let hovered = -1;
+let drawCount = 0;
+
+function requestDraw(): void {
+  if (drawQueued) return;
+  drawQueued = true;
+  requestAnimationFrame(() => {
+    drawQueued = false;
+    draw();
+  });
+}
+
+function radiusFor(mw: number): number {
+  const zoomGrowth = 1 + 0.12 * Math.log2(Math.max(1, k / kFit));
+  return (1.4 + Math.min(5.6, Math.sqrt(Math.max(mw, 0)) * 0.11)) * zoomGrowth;
+}
+
+function traceRings(rings: Float32Array[]): void {
+  ctx.beginPath();
+  for (const ring of rings) {
+    if (ring.length < 4) continue;
+    ctx.moveTo(sx(ring[0] as number), sy(ring[1] as number));
+    for (let i = 2; i < ring.length; i += 2) {
+      ctx.lineTo(sx(ring[i] as number), sy(ring[i + 1] as number));
+    }
+    ctx.closePath();
+  }
+}
+
+function strokeRings(rings: Float32Array[], width: number, style: string): void {
+  traceRings(rings);
+  ctx.lineWidth = width;
+  ctx.strokeStyle = style;
+  ctx.stroke();
+}
+
+function drawRegionLabel(text: string, anchor: [number, number]): void {
+  const size = Math.min(22, Math.max(10, 11 * Math.min(2.4, Math.max(1, k / kFit))));
+  ctx.font = `700 ${size}px system-ui, sans-serif`;
+  try {
+    ctx.letterSpacing = '0.18em';
+  } catch {
+    // letterSpacing is not supported everywhere; the label still works.
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const x = sx(anchor[0]);
+  const y = sy(anchor[1]);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(7, 11, 20, 0.85)';
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = 'rgba(203, 213, 225, 0.55)';
+  ctx.fillText(text, x, y);
+}
+
+function draw(): void {
+  drawCount += 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, viewW, viewH);
+
+  // Land.
+  ctx.fillStyle = '#0e1626';
+  traceRings(nationRings);
+  ctx.fill();
+
+  // Grid footprints.
+  for (const [key, rings] of [
+    ['west', westRings],
+    ['ercot', ercotRings],
+  ] as const) {
+    const tint = GRID_TINTS[key];
+    if (tint === undefined || rings.length === 0) continue;
+    ctx.fillStyle = tint.fill;
+    traceRings(rings);
+    ctx.fill();
+    strokeRings(rings, 1.25, tint.stroke);
+  }
+
+  // State boundaries.
+  strokeRings(stateRings, 0.75, 'rgba(148, 163, 184, 0.16)');
+
+  // Plants.
+  const margin = 16;
+  for (let i = 0; i < plants.length; i++) {
+    const x = sx(plantXY[i * 2] as number);
+    if (x < -margin || x > viewW + margin) continue;
+    const y = sy(plantXY[i * 2 + 1] as number);
+    if (y < -margin || y > viewH + margin) continue;
+    const plant = plants[i];
+    if (plant === undefined) continue;
+    const r = radiusFor(plant.mw);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = TYPE_COLORS[plant.t] ?? '#94a3b8';
+    ctx.fill();
+    if (plant.mw >= 1000) {
+      // A soft halo for the giants, so they read as anchors.
+      ctx.beginPath();
+      ctx.arc(x, y, r + 2.5, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+
+  // Region labels.
+  drawRegionLabel('WESTERN INTERCONNECTION', westLabel);
+  drawRegionLabel('ERCOT', ercotLabel);
+  drawRegionLabel('EASTERN INTERCONNECTION', eastLabel);
+
+  // Hover highlight.
+  if (hovered >= 0) {
+    const x = sx(plantXY[hovered * 2] as number);
+    const y = sy(plantXY[hovered * 2 + 1] as number);
+    const r = radiusFor(plants[hovered]?.mw ?? 0);
+    ctx.beginPath();
+    ctx.arc(x, y, r + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.9)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Interaction: drag to pan, wheel to zoom, pinch on touch, hover to inspect.
+// ---------------------------------------------------------------------------
+const pointers = new Map<number, { x: number; y: number }>();
+let dragging = false;
+let pinchDist = 0;
+
+canvas.addEventListener('pointerdown', (event) => {
+  canvas.setPointerCapture?.(event.pointerId);
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (pointers.size === 1) {
+    dragging = true;
+    canvas.classList.add('dragging');
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchDist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  }
+});
+
+canvas.addEventListener('pointermove', (event) => {
+  const prev = pointers.get(event.pointerId);
+  if (prev !== undefined && dragging) {
+    const dx = event.clientX - prev.x;
+    const dy = event.clientY - prev.y;
+    if (pointers.size === 1) {
+      tx += dx;
+      ty += dy;
+      interacted = true;
+      requestDraw();
+    }
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      if (a && b && pinchDist > 0) {
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, dist / pinchDist);
+        pinchDist = dist;
+      }
+    }
+    return;
+  }
+  // Hover: nearest plant within a few pixels.
+  const rect = canvas.getBoundingClientRect();
+  const mx = event.clientX - rect.left;
+  const my = event.clientY - rect.top;
+  let best = -1;
+  let bestD = Infinity;
+  for (let i = 0; i < plants.length; i++) {
+    const dx = sx(plantXY[i * 2] as number) - mx;
+    if (dx > 24 || dx < -24) continue;
+    const dy = sy(plantXY[i * 2 + 1] as number) - my;
+    if (dy > 24 || dy < -24) continue;
+    const d = dx * dx + dy * dy;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  const threshold = Math.max(10, (plants[best]?.mw ?? 0) > 0 ? radiusFor(plants[best]?.mw ?? 0) + 4 : 10);
+  const next = bestD <= threshold * threshold ? best : -1;
+  if (next !== hovered) {
+    hovered = next;
+    canvas.classList.toggle('hovering', hovered >= 0);
+    requestDraw();
+  }
+});
+
+function endPointer(event: PointerEvent): void {
+  pointers.delete(event.pointerId);
+  if (pointers.size === 0) {
+    dragging = false;
+    canvas.classList.remove('dragging');
+  }
+  pinchDist = 0;
+}
+
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('pointerleave', (event) => {
+  endPointer(event);
+  if (hovered >= 0) {
+    hovered = -1;
+    canvas.classList.remove('hovering');
+    requestDraw();
+  }
+});
+
+function zoomAt(px: number, py: number, factor: number): void {
+  const min = kFit * 0.75;
+  const max = kFit * 80;
+  const next = Math.min(max, Math.max(min, k * factor));
+  if (next === k) return;
+  tx = px - ((px - tx) * next) / k;
+  ty = py - ((py - ty) * next) / k;
+  k = next;
+  interacted = true;
+  requestDraw();
+}
+
+canvas.addEventListener(
+  'wheel',
+  (event) => {
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    zoomAt(event.clientX - rect.left, event.clientY - rect.top, Math.exp(-event.deltaY * 0.0016));
+  },
+  { passive: false },
+);
+
+canvas.addEventListener('dblclick', (event) => {
+  const rect = canvas.getBoundingClientRect();
+  zoomAt(event.clientX - rect.left, event.clientY - rect.top, 2.2);
+});
+
+// ---------------------------------------------------------------------------
+// Boot.
+// ---------------------------------------------------------------------------
+const resizeObserver = new ResizeObserver(resize);
+resizeObserver.observe(canvas);
+resize();
+
+loadData()
+  .then(() => {
+    status.hidden = true;
+    if (!interacted) fit();
+    requestDraw();
+    // Debug handle for headless tests: live view + data state.
+    (window as unknown as Record<string, unknown>).__energyMap = {
+      plants: plants.length,
+      k,
+      kFit,
+      tx,
+      ty,
+      hovered,
+      get view() {
+        return { k, tx, ty, hovered, plants: plants.length, drawCount, nationRings: nationRings.length };
+      },
+      drawNow: () => draw(),
+      plantAt: (i: number) => ({
+        sx: sx(plantXY[i * 2] as number),
+        sy: sy(plantXY[i * 2 + 1] as number),
+        raw: [plantXY[i * 2], plantXY[i * 2 + 1]],
+        mw: plants[i]?.mw,
+        t: plants[i]?.t,
+      }),
+    };
+  })
+  .catch((error: unknown) => {
+    status.textContent = `Could not load the data: ${error instanceof Error ? error.message : String(error)}`;
+  });
