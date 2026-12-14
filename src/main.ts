@@ -34,6 +34,7 @@ interface MapFile {
   nation: number[][];
   ercot: number[][];
   west: number[][];
+  east: number[][];
   bounds: number[];
 }
 
@@ -100,9 +101,19 @@ const GRID_LABELS: Record<string, string> = {
 };
 
 const GRID_TINTS: Record<string, { fill: string; stroke: string }> = {
+  east: { fill: 'rgba(96, 165, 250, 0.05)', stroke: 'rgba(96, 165, 250, 0.22)' },
   west: { fill: 'rgba(52, 211, 153, 0.055)', stroke: 'rgba(52, 211, 153, 0.32)' },
   ercot: { fill: 'rgba(250, 204, 21, 0.06)', stroke: 'rgba(250, 204, 21, 0.35)' },
 };
+
+// Where the three region labels sit: just off the land, so dots never sit
+// under them. Western above Oregon/Montana, Eastern above Michigan/Minnesota,
+// ERCOT in the Gulf below Texas/Louisiana.
+const LABEL_ANCHORS = {
+  west: [-111.5, 50.4],
+  east: [-90.0, 50.4],
+  ercot: [-92.0, 28.3],
+} as const;
 
 // ---------------------------------------------------------------------------
 // Albers equal-area conic projection for the lower 48.
@@ -183,10 +194,11 @@ let stateRings: Float32Array[] = [];
 let nationRings: Float32Array[] = [];
 let ercotRings: Float32Array[] = [];
 let westRings: Float32Array[] = [];
+let eastRings: Float32Array[] = [];
 let mapBounds: [number, number, number, number] = [-125, 24, -66, 50];
-let westLabel: [number, number] = [-117, 40];
-let ercotLabel: [number, number] = [-99, 31];
-let eastLabel: [number, number] = [-95, 37];
+let westLabel: [number, number] = [0, 0];
+let ercotLabel: [number, number] = [0, 0];
+let eastLabel: [number, number] = [0, 0];
 let lines: LineRecord[] = [];
 let lineXY: Float32Array[] = [];
 let ties: TieRecord[] = [];
@@ -222,32 +234,14 @@ async function loadData(): Promise<void> {
   nationRings = map.nation.map(projectRing);
   ercotRings = map.ercot.map(projectRing);
   westRings = map.west.map(projectRing);
+  eastRings = map.east.map(projectRing);
   const b = map.bounds;
   mapBounds = [b[0] as number, b[1] as number, b[2] as number, b[3] as number];
 
-  // Region labels sit at the centre of each footprint.
-  const centre = (rings: Float32Array[]): [number, number] => {
-    let x0 = Infinity;
-    let y0 = Infinity;
-    let x1 = -Infinity;
-    let y1 = -Infinity;
-    for (const ring of rings) {
-      for (let i = 0; i < ring.length; i += 2) {
-        const x = ring[i] as number;
-        const y = ring[i + 1] as number;
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
-      }
-    }
-    return [(x0 + x1) / 2, (y0 + y1) / 2];
-  };
-  westLabel = centre(westRings);
-  ercotLabel = centre(ercotRings);
-  eastLabel = centre(nationRings);
-  // Nudge the eastern label away from the western one.
-  eastLabel = [eastLabel[0] + 0.9, eastLabel[1] + 0.35];
+  // Region labels sit just off the land, at fixed geographic anchors.
+  westLabel = project(LABEL_ANCHORS.west[0], LABEL_ANCHORS.west[1]);
+  eastLabel = project(LABEL_ANCHORS.east[0], LABEL_ANCHORS.east[1]);
+  ercotLabel = project(LABEL_ANCHORS.ercot[0], LABEL_ANCHORS.ercot[1]);
 
   const gw = plants.reduce((sum, plant) => sum + plant.mw, 0) / 1000;
   const asOf = new Date(plantsFile.asOf + 'T00:00:00Z');
@@ -281,9 +275,8 @@ function buildLegend(): void {
     const swatch = document.createElement('span');
     swatch.className = 'swatch';
     const tint = GRID_TINTS[key];
-    swatch.style.background =
-      key === 'east' ? 'rgba(148, 163, 184, 0.35)' : (tint?.fill ?? 'rgba(148,163,184,0.35)');
-    swatch.style.border = `1px solid ${key === 'east' ? 'rgba(148,163,184,0.5)' : (tint?.stroke ?? 'transparent')}`;
+    swatch.style.background = tint?.fill ?? 'rgba(148, 163, 184, 0.35)';
+    swatch.style.border = `1px solid ${tint?.stroke ?? 'transparent'}`;
     chip.append(swatch, GRID_LABELS[key] ?? key);
     chip.addEventListener('click', () => {
       const off = hiddenGrids.has(key);
@@ -408,8 +401,8 @@ function fit(): void {
   for (const [lon, lat] of [
     [x0, y0],
     [x1, y0],
-    [x0, y1],
-    [x1, y1],
+    [x0, Math.max(y1, 51)],
+    [x1, Math.max(y1, 51)],
   ]) {
     const [px, py] = project(lon as number, lat as number);
     if (px < px0) px0 = px;
@@ -750,10 +743,10 @@ function strokeRings(rings: Float32Array[], width: number, style: string): void 
 }
 
 function drawRegionLabel(text: string, anchor: [number, number]): void {
-  const size = Math.min(22, Math.max(10, 11 * Math.min(2.4, Math.max(1, k / kFit))));
+  const size = Math.min(26, Math.max(11, 12.5 * Math.min(2.2, Math.max(1, k / kFit))));
   ctx.font = `700 ${size}px system-ui, sans-serif`;
   try {
-    ctx.letterSpacing = '0.18em';
+    ctx.letterSpacing = '0.22em';
   } catch {
     // letterSpacing is not supported everywhere; the label still works.
   }
@@ -761,10 +754,10 @@ function drawRegionLabel(text: string, anchor: [number, number]): void {
   ctx.textBaseline = 'middle';
   const x = sx(anchor[0]);
   const y = sy(anchor[1]);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(7, 11, 20, 0.85)';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(7, 11, 20, 0.9)';
   ctx.strokeText(text, x, y);
-  ctx.fillStyle = 'rgba(203, 213, 225, 0.55)';
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.8)';
   ctx.fillText(text, x, y);
 }
 
@@ -778,13 +771,15 @@ function draw(): void {
   traceRings(nationRings);
   ctx.fill();
 
-  // Grid footprints.
+  // Grid footprints: east first (it is the land minus the other two), each
+  // gated on its legend chip.
   for (const [key, rings] of [
+    ['east', eastRings],
     ['west', westRings],
     ['ercot', ercotRings],
   ] as const) {
     const tint = GRID_TINTS[key];
-    if (tint === undefined || rings.length === 0) continue;
+    if (tint === undefined || rings.length === 0 || hiddenGrids.has(key)) continue;
     ctx.fillStyle = tint.fill;
     traceRings(rings);
     ctx.fill();
@@ -809,7 +804,7 @@ function draw(): void {
     ctx.strokeStyle = hot ? 'rgba(241, 245, 249, 0.95)' : lineColorFor(line);
     ctx.stroke();
   }
-  // Curated HVDC ties, labelled by name.
+  // Curated HVDC ties: hover-only, like every other line.
   for (let i = 0; i < tieXY.length; i++) {
     const ring = tieXY[i];
     const tie = ties[i];
@@ -822,17 +817,6 @@ function draw(): void {
     ctx.lineWidth = (i === hoverTie ? 3.2 : 2.2);
     ctx.strokeStyle = i === hoverTie ? 'rgba(255, 255, 255, 0.95)' : 'rgba(250, 204, 21, 0.85)';
     ctx.stroke();
-    const mid = ((ring.length / 2) | 0) & ~1;
-    const lx = sx(ring[mid] as number);
-    const ly = sy(ring[(mid + 1) as number] as number);
-    ctx.font = '600 11px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(7, 11, 20, 0.85)';
-    ctx.strokeText(tie.n, lx, ly - 4);
-    ctx.fillStyle = 'rgba(253, 230, 138, 0.95)';
-    ctx.fillText(tie.n, lx, ly - 4);
   }
 
   // Plants: dots when far, animated icons when close.

@@ -54,11 +54,8 @@ LOWER_48 = {
     "UT", "VT", "VA", "WA", "WV", "WI", "WY",
 }
 
-# NERC regions that map onto the three interconnections we draw.
-# TRE is the ERCOT interconnection; WECC is the Western Interconnection;
-# every other region (MRO, NPCC, RFC, SERC, SPP) is in the Eastern Interconnection.
-GRID_OF_NERC = {"TRE": "ercot", "WECC": "west"}
-WEST_FALLBACK_STATES = {"WA", "OR", "CA", "NV", "ID", "UT", "AZ", "MT", "WY", "NM"}
+# The three interconnections: a plant's grid is whichever footprint polygon it
+# sits inside (see grid_of); the footprints themselves come from HIFLD NERC.
 
 # us-atlas identifies states by name; the map keeps the postal abbreviation too.
 # (The TopoJSON carries no FIPS ids, so filtering is by name.)
@@ -196,7 +193,6 @@ def cost_fields(plant_id: int, kind: str, reported: dict[int, float]) -> dict:
 
 def build_plants() -> tuple[list[dict], dict]:
     generators = pudl_table("out_eia__yearly_generators")
-    plants_scd = pudl_table("core_eia860__scd_plants")
     generators["report_date"] = pd.to_datetime(generators["report_date"])
     as_of = generators["report_date"].max()
 
@@ -206,9 +202,7 @@ def build_plants() -> tuple[list[dict], dict]:
     fleet = fleet[fleet["state"].isin(LOWER_48)]
     fleet = fleet[fleet["latitude"].notna() & fleet["longitude"].notna()]
 
-    # NERC region per plant, from the newest plant record that has one.
-    plants_scd = plants_scd.sort_values("report_date")
-    nerc = plants_scd[plants_scd["nerc_region"].notna()].groupby("plant_id_eia")["nerc_region"].last()
+    ercot_geom, west_geom = load_footprints()
 
     fleet = fleet.copy()
     fleet["type"] = [
@@ -234,15 +228,7 @@ def build_plants() -> tuple[list[dict], dict]:
         utility = group["utility_name_eia"].dropna()
         utility_name = str(utility.mode().iloc[0]) if len(utility) else ""
         state = str(head["state"])
-        region = nerc.get(plant_id)
-        if isinstance(region, str) and region in GRID_OF_NERC:
-            grid = GRID_OF_NERC[region]
-        elif state == "TX":
-            grid = "ercot"
-        elif state in WEST_FALLBACK_STATES:
-            grid = "west"
-        else:
-            grid = "east"
+        grid = grid_of(float(head["longitude"]), float(head["latitude"]), ercot_geom, west_geom)
         records.append(
             {
                 "id": int(plant_id),
@@ -342,11 +328,16 @@ def flatten_rings(geometry) -> list[list[list[float]]]:
         return [[ring(geometry.exterior.coords)] + [ring(r.coords) for r in geometry.interiors]]
     if isinstance(geometry, MultiPolygon):
         return [[ring(p.exterior.coords)] + [ring(r.coords) for r in p.interiors] for p in geometry.geoms]
-    if isinstance(geometry, list):  # GeometryCollection decoded as a list
+    if hasattr(geometry, "geoms"):  # GeometryCollection
         out: list[list[list[float]]] = []
-        for child in geometry:
+        for child in geometry.geoms:
             out.extend(flatten_rings(child))
         return out
+    if isinstance(geometry, list):  # GeometryCollection decoded as a list
+        out_list: list[list[list[float]]] = []
+        for child in geometry:
+            out_list.extend(flatten_rings(child))
+        return out_list
     raise ValueError(f"unexpected geometry {type(geometry)}")
 
 
@@ -384,22 +375,87 @@ def load_states() -> tuple[list[tuple[dict, Polygon]], object]:
     return kept, unary_union([geometry for _, geometry in kept])
 
 
+def _polygons(geometry):
+    if geometry is None:
+        return []
+    if geometry.geom_type == "Polygon":
+        return [geometry]
+    if hasattr(geometry, "geoms"):
+        out = []
+        for child in geometry.geoms:
+            out.extend(_polygons(child))
+        return out
+    return []
+
+
+def keep_large(geometry, min_area: float = 0.02) -> object:
+    """Drop sliver fragments (min_area in square degrees, ~250 km2).
+
+    HIFLD footprints and polygon differences arrive with junk pieces; the
+    real interconnection footprints are all orders of magnitude larger.
+    """
+    polys = [p for p in _polygons(geometry) if p.area >= min_area]
+    if not polys:
+        return None
+    return MultiPolygon(polys)
+
+
+def load_footprints() -> tuple[object, object]:
+    """The ERCOT (TRE) and Western (WECC) interconnection polygons, as shapely geometries."""
+    fetch(
+        SOURCES["nerc"] + "/query?where=NERC%20IN%20(%27TRE%27,%27WECC%27)&outFields=NERC&f=geojson&outSR=4326",
+        CACHE / "nerc-tre-wecc.geojson",
+    )
+    nerc = json.loads((CACHE / "nerc-tre-wecc.geojson").read_text())
+    ercot = west = None
+    for feature in nerc["features"]:
+        geometry = shape(feature["geometry"])
+        if feature["properties"]["NERC"] == "TRE":
+            ercot = geometry
+        else:
+            west = geometry
+    if ercot is None or west is None:
+        raise ValueError("NERC footprint download is missing TRE or WECC")
+    return keep_large(ercot), keep_large(west)
+
+
+def grid_of(lon: float, lat: float, ercot: object, west: object) -> str:
+    """Which interconnection a plant sits in: the footprint we draw it inside.
+
+    Point-in-polygon against the HIFLD footprints, so a plant's grid always
+    matches the tint it is drawn in. EIA's nerc_region field is a compliance
+    jurisdiction with legacy codes and post-SPP reshuffling, and disagrees with
+    the interconnections for plants like eastern-SD wind farms.
+    """
+    from shapely.geometry import Point
+
+    point = Point(lon, lat)
+    if ercot is not None and ercot.contains(point):  # type: ignore[union-attr]
+        return "ercot"
+    if west is not None and west.contains(point):  # type: ignore[union-attr]
+        return "west"
+    return "east"
+
+
 def build_map() -> dict:
     states, union = load_states()
+    ercot_geom, west_geom = load_footprints()
 
-    # NERC footprints: TRE (ERCOT) and WECC (Western), clipped to the lower 48.
-    fetch(SOURCES["nerc"] + "/query?where=NERC%20IN%20(%27TRE%27,%27WECC%27)&outFields=NERC&f=geojson&outSR=4326",
-          CACHE / "nerc-tre-wecc.geojson")
-    nerc = json.loads((CACHE / "nerc-tre-wecc.geojson").read_text())
+    # NERC footprints, clipped to the lower 48.
     footprints: dict[str, list] = {"ercot": [], "west": []}
-    for feature in nerc["features"]:
-        code = feature["properties"]["NERC"]
-        key = "ercot" if code == "TRE" else "west"
-        geometry = shape(feature["geometry"])
-        clipped = geometry.intersection(union)
-        clipped = simplify(clipped, 0.01)
-        if clipped is not None:
-            footprints[key].extend(rings_flat(clipped))
+    clipped: dict[str, object] = {}
+    for key, geometry in (("ercot", ercot_geom), ("west", west_geom)):
+        clipped_geometry = geometry.intersection(union)  # type: ignore[union-attr]
+        clipped_geometry = simplify(clipped_geometry, 0.01)
+        clipped_geometry = keep_large(clipped_geometry)
+        clipped[key] = clipped_geometry
+        if clipped_geometry is not None:
+            footprints[key].extend(rings_flat(clipped_geometry))
+
+    # The eastern interconnection is everything else: the land minus the two footprints.
+    east = union.difference(unary_union([g for g in clipped.values() if g is not None]))
+    east = simplify(east, 0.01)
+    east = keep_large(east)
 
     states_out = []
     for properties, geometry in states:
@@ -424,6 +480,7 @@ def build_map() -> dict:
         "nation": rings_flat(nation),
         "ercot": footprints["ercot"],
         "west": footprints["west"],
+        "east": rings_flat(east) if east is not None else [],
         "bounds": [round(v, 4) for v in bounds],
     }
 
@@ -565,6 +622,7 @@ def main() -> int:
     check(map_data["nation"], "nation")
     check(map_data["ercot"], "ercot")
     check(map_data["west"], "west")
+    check(map_data["east"], "east")
     for state in map_data["states"]:
         check(state["rings"], f"state {state['abbr']}")
 
@@ -600,8 +658,8 @@ def main() -> int:
         ],
         "notes": [
             "Plants: EIA-860 'existing' (operating) generators with nameplate capacity >= 1 MW, aggregated to plant level; lower 48 states + DC only.",
-            "Grid assignment: NERC region TRE -> ERCOT, WECC -> Western Interconnection, all other NERC regions -> Eastern Interconnection.",
-            "ERCOT and WECC footprints are the HIFLD NERC regional-entity polygons, approximate.",
+            "Grid assignment: each plant is placed in whichever interconnection footprint polygon it sits inside (HIFLD TRE = ERCOT, WECC = Western); everything else is Eastern. EIA's nerc_region field is a compliance jurisdiction and disagrees with the interconnections for some plants.",
+            "ERCOT, Western and Eastern footprints are the HIFLD NERC regional-entity polygons (east = land minus the other two), approximate.",
             "Cost stat 'reported': EIA-923 2025 delivered fuel cost divided by net generation (fuel-only, excludes capital and O&M); covers plants above the Schedule 2 thresholds that also report generator-level generation.",
             "Cost stat 'estimate': EIA AEO2026 levelized cost of new generation, simple average across 25 supply regions, 2025 dollars, including tax credits; a proxy for the cost of electricity, not a plant's own cost.",
         ],
