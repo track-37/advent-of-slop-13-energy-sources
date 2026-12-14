@@ -277,3 +277,11 @@ header p strong {
     overflow: hidden;
   }
 }
+
+/* Short viewports: the title alone, so it never sits under the region
+   labels that float just above the map. */
+@media (max-height: 700px) {
+  header.overlay p {
+    display: none;
+  }
+}

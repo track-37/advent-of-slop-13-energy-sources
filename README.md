@@ -13,7 +13,8 @@ the Western Interconnection and ERCOT. Pan, zoom, hover.
   flame for gas, orbiting electrons for nuclear, waves for hydro, steam for geothermal, a pulsing
   charge bar for batteries, swaying leaves for bioenergy, a bobbing droplet for oil.
 - Hover a plant for its card: **how long it has been in service** (EIA-860 operating month/year),
-  **its capacity**, and **the cost of its electricity per kWh** — plus who operates it.
+  **its capacity**, and **the cost of its electricity per kWh** — plus who operates it. Click (or
+  tap) to pin a card open, and its top-right pin button opens the location in OpenStreetMap.
 - Cost is honest about itself: 657 plants show their **reported fuel cost** (EIA-923 2025 delivered
   fuel cost ÷ net generation; fuel only, not the full cost of power). The rest show EIA's
   **levelized cost of new build** for their technology (AEO2026), labelled as an estimate.
@@ -22,8 +23,9 @@ the Western Interconnection and ERCOT. Pan, zoom, hover.
 - The interstate transmission backbone: every in-service HIFLD segment of 345 kV and above that
   crosses a state line (292 of them), hoverable for its end substations, owner and length — plus
   three hand-named HVDC ties (Pacific DC Intertie, Cross Sound Cable, Champlain Hudson Power
-  Express) with capacities.
-- Legend chips toggle: click a fuel or a grid to hide its plants.
+  Express), hover-only like the rest.
+- Legend chips toggle: click a fuel or a grid to hide its plants. A plant's grid is whichever
+  interconnection footprint it sits inside, so toggling a grid never hides plants far from it.
 
 ## Sources
 
