@@ -336,11 +336,223 @@ const sx = (x: number): number => x * k + tx;
 const sy = (y: number): number => y * k + ty;
 
 // ---------------------------------------------------------------------------
+// Animated type icons, drawn in place of dots once the view is zoomed in.
+// Everything is procedural: no images, just canvas paths and time.
+// ---------------------------------------------------------------------------
+function drawIcon(type: string, x: number, y: number, r: number, t: number): void {
+  const color = TYPE_COLORS[type] ?? '#94a3b8';
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  switch (type) {
+    case 'wind': {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, r * 0.16);
+      const spin = t * 1.7;
+      for (let i = 0; i < 3; i++) {
+        const a = spin + (i * Math.PI * 2) / 3;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(0.8, r * 0.15), 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      break;
+    }
+    case 'solar': {
+      const w = r * 1.7;
+      const h = r * 1.1;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-w / 2, -h / 2, w, h);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(7, 11, 20, 0.75)';
+      ctx.lineWidth = Math.max(0.6, r * 0.09);
+      ctx.beginPath();
+      ctx.moveTo(0, -h / 2);
+      ctx.lineTo(0, h / 2);
+      ctx.moveTo(-w / 2, 0);
+      ctx.lineTo(w / 2, 0);
+      ctx.stroke();
+      const p = ((t * 0.35) % 1.5) - 0.25;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.lineWidth = Math.max(0.8, r * 0.16);
+      ctx.beginPath();
+      ctx.moveTo(-w / 2 + p * w - h * 0.5, h / 2);
+      ctx.lineTo(-w / 2 + p * w + h * 0.5, -h / 2);
+      ctx.stroke();
+      ctx.restore();
+      break;
+    }
+    case 'coal': {
+      ctx.fillStyle = color;
+      ctx.fillRect(-r * 0.8, r * 0.05, r * 0.5, r * 0.85);
+      ctx.fillRect(r * 0.2, r * 0.25, r * 0.5, r * 0.65);
+      for (let i = 0; i < 3; i++) {
+        const p = (t * 0.45 + i / 3) % 1;
+        ctx.beginPath();
+        ctx.arc(-r * 0.55 + p * r * 0.35, r * 0.05 - p * r * 1.5, r * (0.15 + p * 0.24), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(154, 163, 175, ${0.55 * (1 - p)})`;
+        ctx.fill();
+      }
+      break;
+    }
+    case 'gas': {
+      const flick = 1 + 0.12 * Math.sin(t * 9 + x * 0.05);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * flick);
+      ctx.quadraticCurveTo(r * 0.75, -r * 0.15, 0, r * 0.75);
+      ctx.quadraticCurveTo(-r * 0.75, -r * 0.15, 0, -r * flick);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 240, 200, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.45 * flick);
+      ctx.quadraticCurveTo(r * 0.32, 0, 0, r * 0.5);
+      ctx.quadraticCurveTo(-r * 0.32, 0, 0, -r * 0.45 * flick);
+      ctx.fill();
+      break;
+    }
+    case 'nuclear': {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.8, r * 0.1);
+      for (let i = 0; i < 2; i++) {
+        ctx.save();
+        ctx.rotate(t * 0.9 + (i * Math.PI) / 2);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r, r * 0.42, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        const a = t * 2.2 + i * Math.PI;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * r, Math.sin(a) * r * 0.42, Math.max(0.7, r * 0.13), 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(0.9, r * 0.2), 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      break;
+    }
+    case 'hydro':
+    case 'pumped': {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.9, r * 0.14);
+      for (let row = -1; row <= 1; row++) {
+        ctx.beginPath();
+        for (let i = 0; i <= 12; i++) {
+          const px = -r + (i / 12) * 2 * r;
+          const py = row * r * 0.5 + Math.sin(i * 0.9 + t * 2.4 + row) * r * 0.16;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      if (type === 'pumped') {
+        const lift = Math.sin(t * 2) * r * 0.25;
+        ctx.fillStyle = color;
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(side * r * 0.55, -r * 0.9 - side * lift);
+          ctx.lineTo(side * r * 0.55 - r * 0.22, -r * 0.45 - side * lift);
+          ctx.lineTo(side * r * 0.55 + r * 0.22, -r * 0.45 - side * lift);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      break;
+    }
+    case 'geothermal': {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(0, r * 0.45, r * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.8, r * 0.12);
+      for (let i = 0; i < 2; i++) {
+        const p = (t * 0.5 + i * 0.5) % 1;
+        ctx.globalAlpha = 1 - p;
+        ctx.beginPath();
+        const bx = (i - 0.5) * r * 0.6;
+        ctx.moveTo(bx, r * 0.2 - p * r * 1.2);
+        ctx.quadraticCurveTo(bx + r * 0.25, r * 0.2 - p * r * 1.2 - r * 0.3, bx, r * 0.2 - p * r * 1.2 - r * 0.6);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      break;
+    }
+    case 'battery': {
+      const w = r * 1.5;
+      const h = r * 0.9;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.9, r * 0.14);
+      ctx.strokeRect(-w / 2, -h / 2, w, h);
+      ctx.fillStyle = color;
+      ctx.fillRect(w / 2 + r * 0.08, -h * 0.2, r * 0.16, h * 0.4);
+      const fill = 0.3 + 0.6 * (0.5 + 0.5 * Math.sin(t * 1.8));
+      ctx.fillRect(-w / 2 + r * 0.12, -h / 2 + r * 0.12, (w - r * 0.24) * fill, h - r * 0.24);
+      break;
+    }
+    case 'biomass': {
+      const sway = Math.sin(t * 1.5) * 0.15;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.9, r * 0.13);
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.8);
+      ctx.quadraticCurveTo(sway * r, 0, sway * r * 1.5, -r * 0.7);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(
+          sway * r * 0.8 + side * r * 0.35,
+          -r * 0.15 + (side < 0 ? r * 0.3 : 0),
+          r * 0.4,
+          r * 0.18,
+          side * 0.7 + sway,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      break;
+    }
+    case 'oil': {
+      const bob = Math.sin(t * 2) * r * 0.08;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.9 + bob);
+      ctx.quadraticCurveTo(r * 0.65, r * 0.1 + bob, 0, r * 0.7 + bob);
+      ctx.quadraticCurveTo(-r * 0.65, r * 0.1 + bob, 0, -r * 0.9 + bob);
+      ctx.fill();
+      break;
+    }
+    default: {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.9, r * 0.14);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
 // Drawing.
 // ---------------------------------------------------------------------------
 let drawQueued = false;
 let hovered = -1;
 let drawCount = 0;
+let animating = false;
+let loopRunning = false;
 
 function requestDraw(): void {
   if (drawQueued) return;
@@ -349,6 +561,20 @@ function requestDraw(): void {
     drawQueued = false;
     draw();
   });
+}
+
+// While any icon is on screen, keep redrawing so the animations run.
+function tick(): void {
+  draw();
+  if (animating) requestAnimationFrame(tick);
+  else loopRunning = false;
+}
+
+function ensureLoop(): void {
+  if (animating && !loopRunning) {
+    loopRunning = true;
+    requestAnimationFrame(tick);
+  }
 }
 
 function radiusFor(mw: number): number {
@@ -420,8 +646,13 @@ function draw(): void {
   // State boundaries.
   strokeRings(stateRings, 0.75, 'rgba(148, 163, 184, 0.16)');
 
-  // Plants.
+  // Plants: dots when far, animated icons when close.
   const margin = 16;
+  const zoom = k / kFit;
+  const grow = 1 + 0.5 * Math.log2(Math.max(1, zoom));
+  const iconGate = Math.min(1, Math.max(0, (zoom - 2.5) / 2));
+  const now = performance.now() / 1000;
+  let anyIcon = false;
   for (let i = 0; i < plants.length; i++) {
     const x = sx(plantXY[i * 2] as number);
     if (x < -margin || x > viewW + margin) continue;
@@ -430,10 +661,26 @@ function draw(): void {
     const plant = plants[i];
     if (plant === undefined) continue;
     const r = radiusFor(plant.mw);
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = TYPE_COLORS[plant.t] ?? '#94a3b8';
-    ctx.fill();
+    const blend = iconGate * Math.min(1, Math.max(0, (r * grow - 3.5) / 3));
+    if (blend > 0.02) {
+      anyIcon = true;
+      if (blend < 1) {
+        ctx.globalAlpha = 1 - blend;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = TYPE_COLORS[plant.t] ?? '#94a3b8';
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.globalAlpha = blend;
+      drawIcon(plant.t, x, y, r * grow, now);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = TYPE_COLORS[plant.t] ?? '#94a3b8';
+      ctx.fill();
+    }
     if (plant.mw >= 1000) {
       // A soft halo for the giants, so they read as anchors.
       ctx.beginPath();
@@ -443,6 +690,7 @@ function draw(): void {
       ctx.stroke();
     }
   }
+  animating = anyIcon;
 
   // Region labels.
   drawRegionLabel('WESTERN INTERCONNECTION', westLabel);
@@ -460,6 +708,7 @@ function draw(): void {
     ctx.lineWidth = 1.5;
     ctx.stroke();
   }
+  ensureLoop();
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +955,7 @@ loadData()
       ty,
       hovered,
       get view() {
-        return { k, tx, ty, hovered, plants: plants.length, drawCount, nationRings: nationRings.length };
+        return { k, tx, ty, hovered, plants: plants.length, drawCount, nationRings: nationRings.length, animating, zoom: k / kFit };
       },
       drawNow: () => draw(),
       plantAt: (i: number) => ({
