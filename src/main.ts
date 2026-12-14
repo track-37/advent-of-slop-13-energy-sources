@@ -185,6 +185,78 @@ card.className = 'overlay';
 card.hidden = true;
 app.append(card);
 
+// Bottom-right link, and the centre-screen banner it opens.
+const sourcesLink = document.createElement('button');
+sourcesLink.type = 'button';
+sourcesLink.id = 'sources-link';
+sourcesLink.className = 'overlay';
+sourcesLink.textContent = 'Sources and Limitations';
+app.append(sourcesLink);
+
+const about = document.createElement('div');
+about.id = 'about';
+about.className = 'overlay';
+about.hidden = true;
+const aboutPanel = document.createElement('div');
+aboutPanel.className = 'about-panel';
+aboutPanel.setAttribute('role', 'dialog');
+aboutPanel.setAttribute('aria-modal', 'true');
+aboutPanel.setAttribute('aria-label', 'Sources and limitations');
+aboutPanel.innerHTML = `
+  <button class="about-close" type="button" aria-label="Close">×</button>
+  <h1>Sources and limitations</h1>
+  <h2>Where the data comes from</h2>
+  <ul>
+    <li><strong>Power plants</strong> — the U.S. Energy Information Administration's (EIA) Form 860,
+    the annual census of every power plant of 1 MW or more in the country, read through the PUDL
+    project's cleaned copy of it.</li>
+    <li><strong>Reported fuel costs</strong> — EIA Form 923: what a plant actually paid for fuel,
+    divided by what it actually generated.</li>
+    <li><strong>Cost estimates</strong> — EIA's Annual Energy Outlook 2026: the levelized cost of
+    building new generation of each technology.</li>
+    <li><strong>Map, grids and lines</strong> — U.S. Census state boundaries, and HIFLD polygons
+    (U.S. Department of Homeland Security) for the three interconnections and the transmission
+    lines.</li>
+  </ul>
+  <h2>How it was put together</h2>
+  <p>A build script downloads those public datasets, joins each plant to its fuel cost and to the
+  grid it sits in, and bakes the result into static JSON files that ship with the page — the page
+  itself never queries an API. One EIA "plant" record becomes one marker: solar farms and wind
+  projects appear once each, grouped the way EIA groups them, not once per panel or turbine.</p>
+  <h2>How much to trust it</h2>
+  <ul>
+    <li><strong>Plants and capacity: trust them.</strong> This is EIA's official census. It misses
+    rooftop solar and anything under 1 MW.</li>
+    <li><strong>Costs: read the label on each card.</strong> "Reported" is that plant's own fuel
+    bill — fuel only, not capital, operations or transmission — and only a few hundred large plants
+    report it. "Estimate" is what it costs to build new plants of that type today: a reasonable
+    proxy, not this plant's actual cost.</li>
+    <li><strong>Grids: trust the middle, question the edges.</strong> Each plant sits in the
+    interconnection footprint it geographically falls inside; those footprints are approximate where
+    they cross state lines.</li>
+    <li><strong>Lines: major only.</strong> Transmission lines appear at 345 kV and above where
+    they cross a state line, mapped from imagery and utility filings; some voltages and owners are
+    missing.</li>
+  </ul>
+  <p class="about-foot">In short: trust the map for what exists and roughly where it is; treat costs
+  and grid edges as informed estimates. The repository's README carries the full source list and
+  licenses.</p>
+`;
+about.append(aboutPanel);
+app.append(about);
+
+function aboutClose(): void {
+  about.hidden = true;
+}
+
+sourcesLink.addEventListener('click', () => {
+  about.hidden = false;
+});
+aboutPanel.querySelector('.about-close')?.addEventListener('click', aboutClose);
+about.addEventListener('click', (event) => {
+  if (event.target === about) aboutClose();
+});
+
 // ---------------------------------------------------------------------------
 // Data.
 // ---------------------------------------------------------------------------
@@ -1315,7 +1387,12 @@ canvas.addEventListener('pointerleave', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && pinned !== null) {
+  if (event.key !== 'Escape') return;
+  if (!about.hidden) {
+    aboutClose();
+    return;
+  }
+  if (pinned !== null) {
     pinned = null;
     pinPos = null;
     updateCard();

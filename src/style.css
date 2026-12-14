@@ -152,6 +152,104 @@ header p strong {
   display: none;
 }
 
+/* Sources and limitations: bottom-right link, centre-screen banner. */
+#sources-link {
+  right: 1rem;
+  bottom: 0.9rem;
+  padding: 0.3rem 0.5rem;
+  border: 0;
+  background: none;
+  color: #94a3b8;
+  font-size: 0.75rem;
+  cursor: pointer;
+  pointer-events: auto;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+#sources-link:hover {
+  color: #cbd5e1;
+}
+
+#about {
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(4, 6, 12, 0.6);
+  backdrop-filter: blur(3px);
+  pointer-events: auto;
+}
+
+#about[hidden] {
+  display: none;
+}
+
+.about-panel {
+  position: relative;
+  max-width: 40rem;
+  max-height: min(80vh, 100%);
+  overflow: auto;
+  padding: 1.1rem 1.3rem 1.2rem;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 0.8rem;
+  background: rgba(10, 15, 26, 0.97);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.about-panel h1 {
+  margin: 0 1.5rem 0.6rem 0;
+  font-size: 1.05rem;
+  color: #f1f5f9;
+}
+
+.about-panel h2 {
+  margin: 0.9rem 0 0.3rem;
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+.about-panel ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.about-panel li {
+  margin: 0.25rem 0;
+}
+
+.about-panel strong {
+  color: #e2e8f0;
+}
+
+.about-close {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.7rem;
+  border: 0;
+  background: none;
+  color: #94a3b8;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.about-close:hover {
+  color: #e2e8f0;
+}
+
+.about-foot {
+  margin: 0.8rem 0 0;
+  color: #94a3b8;
+}
+
 /* Hover card. */
 #card {
   z-index: 20;
