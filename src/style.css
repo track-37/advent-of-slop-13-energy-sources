@@ -134,6 +134,77 @@ header p strong {
   display: none;
 }
 
+/* Hover card. */
+#card {
+  z-index: 20;
+  max-width: 17.5rem;
+  padding: 0.6rem 0.7rem 0.65rem;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 0.6rem;
+  background: rgba(10, 15, 26, 0.93);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
+  font-size: 0.78rem;
+}
+
+#card[hidden] {
+  display: none;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: #f1f5f9;
+  line-height: 1.25;
+}
+
+.card-title .dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  flex: none;
+}
+
+.card-sub {
+  margin: 0.15rem 0 0.4rem;
+  color: #94a3b8;
+  font-size: 0.7rem;
+}
+
+.card-row {
+  margin-top: 0.4rem;
+}
+
+.card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.card-label {
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.62rem;
+}
+
+.card-value {
+  color: #e2e8f0;
+  text-align: right;
+  font-weight: 600;
+}
+
+.card-note {
+  margin-top: 0.12rem;
+  color: #64748b;
+  font-size: 0.64rem;
+  line-height: 1.35;
+  text-align: right;
+}
+
 /* Narrow screens: keep the header out of the badge's way, trim the legend. */
 @media (max-width: 640px) {
   header.overlay {

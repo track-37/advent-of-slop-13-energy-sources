@@ -14,6 +14,8 @@ interface PlantRecord {
   st: string;
   u: string;
   g: string;
+  c: number | null;
+  ck: 'reported' | 'estimate' | null;
 }
 
 interface PlantsFile {
@@ -140,6 +142,12 @@ status.id = 'status';
 status.className = 'overlay';
 status.textContent = 'Loading the grid…';
 app.append(status);
+
+const card = document.createElement('div');
+card.id = 'card';
+card.className = 'overlay';
+card.hidden = true;
+app.append(card);
 
 // ---------------------------------------------------------------------------
 // Data.
@@ -455,6 +463,108 @@ function draw(): void {
 }
 
 // ---------------------------------------------------------------------------
+// Hover card: the three stats the day asks for, plus context.
+// ---------------------------------------------------------------------------
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+function serviceText(plant: PlantRecord): string {
+  if (plant.y === null) return 'online date not reported';
+  const now = new Date();
+  let months = (now.getFullYear() - plant.y) * 12 + (now.getMonth() + 1 - (plant.m ?? 1));
+  if (months < 0) months = 0;
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  const since = plant.m === null ? String(plant.y) : `${MONTHS[plant.m - 1] ?? '?'} ${plant.y}`;
+  const duration = years > 0 ? `${years} yr${rest > 0 ? ` ${rest} mo` : ''}` : `${rest} mo`;
+  return `since ${since} — ${duration} in service`;
+}
+
+function capacityText(mw: number): string {
+  const formatted = mw >= 1000 ? `${mw.toLocaleString('en-US')} MW (${(mw / 1000).toFixed(1)} GW)` : `${mw.toLocaleString('en-US')} MW`;
+  return formatted;
+}
+
+function costText(plant: PlantRecord): [string, string] {
+  if (plant.c === null || plant.ck === null) {
+    return ['—', 'no public cost estimate for this plant'];
+  }
+  const value = `${plant.c.toFixed(2)} ¢/kWh`;
+  if (plant.ck === 'reported') {
+    return [value, 'reported fuel cost, EIA-923 2025 — fuel only, not the full cost of power'];
+  }
+  return [value, 'estimate: EIA AEO2026 levelized cost of new build of this type'];
+}
+
+function cardRow(label: string, value: string, note?: string): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'card-row';
+  const head = document.createElement('div');
+  head.className = 'card-head';
+  const lab = document.createElement('span');
+  lab.className = 'card-label';
+  lab.textContent = label;
+  const val = document.createElement('span');
+  val.className = 'card-value';
+  val.textContent = value;
+  head.append(lab, val);
+  row.append(head);
+  if (note !== undefined) {
+    const noteEl = document.createElement('div');
+    noteEl.className = 'card-note';
+    noteEl.textContent = note;
+    row.append(noteEl);
+  }
+  return row;
+}
+
+let hoverX = 0;
+let hoverY = 0;
+
+function updateCard(): void {
+  const plant = hovered >= 0 ? plants[hovered] : undefined;
+  if (plant === undefined || dragging) {
+    card.hidden = true;
+    return;
+  }
+  card.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'card-title';
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  dot.style.background = TYPE_COLORS[plant.t] ?? '#94a3b8';
+  const name = document.createElement('strong');
+  name.textContent = plant.n;
+  head.append(dot, name);
+  const sub = document.createElement('div');
+  sub.className = 'card-sub';
+  sub.textContent = `${TYPE_LABELS[plant.t] ?? plant.t} · ${GRID_LABELS[plant.g] ?? plant.g} · ${plant.st}`;
+  card.append(head, sub);
+  card.append(cardRow('In service', serviceText(plant)));
+  card.append(cardRow('Capacity', capacityText(plant.mw)));
+  const [cost, costNote] = costText(plant);
+  card.append(cardRow('Cost', cost, costNote));
+  if (plant.u !== '') card.append(cardRow('Operator', plant.u));
+  card.hidden = false;
+  positionCard();
+}
+
+function positionCard(): void {
+  const w = card.offsetWidth;
+  const h = card.offsetHeight;
+  let x = hoverX + 16;
+  let y = hoverY + 14;
+  if (x + w > viewW - 8) x = hoverX - 16 - w;
+  if (y + h > viewH - 8) y = viewH - 8 - h;
+  if (x < 8) x = 8;
+  if (y < 8) y = 8;
+  card.style.left = `${x}px`;
+  card.style.top = `${y}px`;
+}
+
+// ---------------------------------------------------------------------------
 // Interaction: drag to pan, wheel to zoom, pinch on touch, hover to inspect.
 // ---------------------------------------------------------------------------
 const pointers = new Map<number, { x: number; y: number }>();
@@ -467,6 +577,7 @@ canvas.addEventListener('pointerdown', (event) => {
   if (pointers.size === 1) {
     dragging = true;
     canvas.classList.add('dragging');
+    card.hidden = true;
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     pinchDist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
@@ -514,10 +625,15 @@ canvas.addEventListener('pointermove', (event) => {
   }
   const threshold = Math.max(10, (plants[best]?.mw ?? 0) > 0 ? radiusFor(plants[best]?.mw ?? 0) + 4 : 10);
   const next = bestD <= threshold * threshold ? best : -1;
+  hoverX = mx;
+  hoverY = my;
   if (next !== hovered) {
     hovered = next;
     canvas.classList.toggle('hovering', hovered >= 0);
     requestDraw();
+    updateCard();
+  } else if (hovered >= 0) {
+    positionCard();
   }
 });
 
@@ -539,6 +655,7 @@ canvas.addEventListener('pointerleave', (event) => {
     canvas.classList.remove('hovering');
     requestDraw();
   }
+  card.hidden = true;
 });
 
 function zoomAt(px: number, py: number, factor: number): void {

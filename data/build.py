@@ -136,6 +136,65 @@ def plant_type(energy_source: str | None, prime_mover: str | None) -> str:
     return "other"
 
 
+# EIA AEO2026 (April 2026), "Levelized Costs of New Generation Resources":
+# simple average of the 25 US supply regions for plants entering service in 2031,
+# 2025 dollars per MWh, including tax credits where EIA models them.
+# Public domain (work of the US federal government). Mirrored, with provenance,
+# by Environment Dashboard: https://environmentdashboard.org/data/lcoe/eia-aeo-2026/new-plants-us
+# Display type -> (cents per kWh, note). null = EIA models no such plant.
+LCOE_CENTS_PER_KWH: dict[str, float | None] = {
+    "solar": 5.83,
+    "wind": 5.67,
+    "hydro": 6.48,
+    "pumped": 6.48,  # EIA models no pumped storage; hydro is the closest technology
+    "nuclear": 8.78,  # "advanced nuclear", EIA's only nuclear line
+    "geothermal": 4.04,
+    "biomass": 8.45,
+    "gas": 7.75,
+    "oil": 17.26,  # combustion turbine, EIA's closest technology for oil-fired plants
+    "battery": 15.26,  # levelized cost of *storage*, not generation
+    "coal": None,  # EIA models no new coal plants
+    "other": None,
+}
+
+
+def build_costs() -> tuple[dict[int, float], dict[int, float]]:
+    """Plant id -> reported fuel cost in cents/kWh, and plant id -> generation MWh (2025)."""
+    fuel = pudl_table("out_eia923__yearly_fuel_receipts_costs")
+    generation = pudl_table("out_eia923__yearly_generation")
+    monthly = pudl_table("out_eia923__monthly_generation")
+    for table in (fuel, generation, monthly):
+        table["report_date"] = pd.to_datetime(table["report_date"])
+    year = max(fuel["report_date"].dt.year.max(), generation["report_date"].dt.year.max())
+    fuel = fuel[fuel["report_date"].dt.year == year]
+    generation = generation[generation["report_date"].dt.year == year]
+    monthly = monthly[monthly["report_date"].dt.year == year]
+    cost = fuel.groupby("plant_id_eia")["total_fuel_cost"].sum()
+    # Some plants report fuel cost but not generator-level generation; the monthly
+    # survey fills those in. Yearly wins where both exist.
+    yearly_gen = generation.groupby("plant_id_eia")["net_generation_mwh"].sum()
+    monthly_gen = monthly.groupby("plant_id_eia")["net_generation_mwh"].sum()
+    # groupby.sum() turns an all-NaN group into 0.0, so pick explicitly.
+    gen = yearly_gen.where(yearly_gen > 0, monthly_gen).fillna(0.0)
+    both = cost.index.intersection(gen.index)
+    reported = {
+        int(pid): float(cost[pid] / gen[pid] / 10.0)  # $/MWh -> cents/kWh
+        for pid in both
+        if gen[pid] > 0 and cost[pid] > 0
+    }
+    return reported, {int(pid): float(gen[pid]) for pid in gen.index if gen[pid] > 0}
+
+
+def cost_fields(plant_id: int, kind: str, reported: dict[int, float]) -> dict:
+    """The cost stat for one plant: reported fuel cost where EIA-923 has it, else an estimate."""
+    if plant_id in reported:
+        return {"c": round(reported[plant_id], 2), "ck": "reported"}
+    lcoe = LCOE_CENTS_PER_KWH.get(kind)
+    if lcoe is None:
+        return {"c": None, "ck": None}
+    return {"c": lcoe, "ck": "estimate"}
+
+
 def build_plants() -> tuple[list[dict], dict]:
     generators = pudl_table("out_eia__yearly_generators")
     plants_scd = pudl_table("core_eia860__scd_plants")
@@ -158,6 +217,8 @@ def build_plants() -> tuple[list[dict], dict]:
     ]
     fleet["capacity_mw"] = fleet["capacity_mw"].fillna(0.0)
     fleet["operating"] = pd.to_datetime(fleet["generator_operating_date"], errors="coerce")
+
+    reported_cost, _ = build_costs()
 
     records: list[dict] = []
     skipped_no_capacity = 0
@@ -196,6 +257,7 @@ def build_plants() -> tuple[list[dict], dict]:
                 "st": state,
                 "u": utility_name,
                 "g": grid,
+                **cost_fields(plant_id, kind, reported_cost),
             }
         )
 
@@ -207,6 +269,7 @@ def build_plants() -> tuple[list[dict], dict]:
         "generators": int(len(fleet)),
         "nameplateGw": round(sum(r["mw"] for r in records) / 1000, 1),
         "skippedNoCapacity": skipped_no_capacity,
+        "reportedCostPlants": sum(1 for r in records if r.get("ck") == "reported"),
         "byType": dict(Counter(r["t"] for r in records)),
         "byGrid": dict(Counter(r["g"] for r in records)),
     }
@@ -411,11 +474,18 @@ def main() -> int:
                 "url": SOURCES["nerc"],
                 "license": "U.S. Government work, public domain",
             },
+            {
+                "name": "EIA AEO2026 levelized costs of new generation (via Environment Dashboard mirror)",
+                "url": "https://environmentdashboard.org/data/lcoe/eia-aeo-2026/new-plants-us",
+                "license": "U.S. Government work, public domain",
+            },
         ],
         "notes": [
             "Plants: EIA-860 'existing' (operating) generators with nameplate capacity >= 1 MW, aggregated to plant level; lower 48 states + DC only.",
             "Grid assignment: NERC region TRE -> ERCOT, WECC -> Western Interconnection, all other NERC regions -> Eastern Interconnection.",
             "ERCOT and WECC footprints are the HIFLD NERC regional-entity polygons, approximate.",
+            "Cost stat 'reported': EIA-923 2025 delivered fuel cost divided by net generation (fuel-only, excludes capital and O&M); covers plants above the Schedule 2 thresholds that also report generator-level generation.",
+            "Cost stat 'estimate': EIA AEO2026 levelized cost of new generation, simple average across 25 supply regions, 2025 dollars, including tax credits; a proxy for the cost of electricity, not a plant's own cost.",
         ],
     }
 
