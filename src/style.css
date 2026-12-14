@@ -229,6 +229,20 @@ header p strong {
   color: #e2e8f0;
 }
 
+.about-panel em {
+  color: #94a3b8;
+  font-size: 0.72rem;
+}
+
+.about-panel a {
+  color: #94a3b8;
+  overflow-wrap: anywhere;
+}
+
+.about-panel a:hover {
+  color: #cbd5e1;
+}
+
 .about-close {
   position: absolute;
   top: 0.6rem;
@@ -243,11 +257,6 @@ header p strong {
 
 .about-close:hover {
   color: #e2e8f0;
-}
-
-.about-foot {
-  margin: 0.8rem 0 0;
-  color: #94a3b8;
 }
 
 /* Hover card. */

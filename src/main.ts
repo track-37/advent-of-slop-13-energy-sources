@@ -209,38 +209,24 @@ aboutPanel.innerHTML = `
   <ul>
     <li><strong>Power plants</strong> — the U.S. Energy Information Administration's (EIA) Form 860,
     the annual census of every power plant of 1 MW or more in the country, read through the PUDL
-    project's cleaned copy of it.</li>
+    project's cleaned copy of it.
+    <br /><em>Source URL: <a href="https://www.eia.gov/electricity/data/EIA860/" target="_blank" rel="noopener">https://www.eia.gov/electricity/data/EIA860/</a></em></li>
     <li><strong>Reported fuel costs</strong> — EIA Form 923: what a plant actually paid for fuel,
-    divided by what it actually generated.</li>
+    divided by what it actually generated.
+    <br /><em>Source URL: <a href="https://www.eia.gov/electricity/data/eia923/" target="_blank" rel="noopener">https://www.eia.gov/electricity/data/eia923/</a></em></li>
     <li><strong>Cost estimates</strong> — EIA's Annual Energy Outlook 2026: the levelized cost of
-    building new generation of each technology.</li>
+    building new generation of each technology.
+    <br /><em>Source URL: <a href="https://www.eia.gov/outlooks/aeo/electricity_generation/pdf/LCOE_report.pdf" target="_blank" rel="noopener">https://www.eia.gov/outlooks/aeo/electricity_generation/pdf/LCOE_report.pdf</a></em></li>
     <li><strong>Map, grids and lines</strong> — U.S. Census state boundaries, and HIFLD polygons
     (U.S. Department of Homeland Security) for the three interconnections and the transmission
-    lines.</li>
+    lines.
+    <br /><em>Source URL: <a href="https://www.census.gov/geographies/mapping-files/time-series/geo/carto-boundary-file.html" target="_blank" rel="noopener">Census boundary files</a> · <a href="https://hifld.publicenvirodata.org/collections/hifld/datasets/transmission-lines-1" target="_blank" rel="noopener">HIFLD transmission lines &amp; NERC regions</a></em></li>
   </ul>
   <h2>How it was put together</h2>
   <p>A build script downloads those public datasets, joins each plant to its fuel cost and to the
   grid it sits in, and bakes the result into static JSON files that ship with the page — the page
   itself never queries an API. One EIA "plant" record becomes one marker: solar farms and wind
   projects appear once each, grouped the way EIA groups them, not once per panel or turbine.</p>
-  <h2>How much to trust it</h2>
-  <ul>
-    <li><strong>Plants and capacity: trust them.</strong> This is EIA's official census. It misses
-    rooftop solar and anything under 1 MW.</li>
-    <li><strong>Costs: read the label on each card.</strong> "Reported" is that plant's own fuel
-    bill — fuel only, not capital, operations or transmission — and only a few hundred large plants
-    report it. "Estimate" is what it costs to build new plants of that type today: a reasonable
-    proxy, not this plant's actual cost.</li>
-    <li><strong>Grids: trust the middle, question the edges.</strong> Each plant sits in the
-    interconnection footprint it geographically falls inside; those footprints are approximate where
-    they cross state lines.</li>
-    <li><strong>Lines: major only.</strong> Transmission lines appear at 345 kV and above where
-    they cross a state line, mapped from imagery and utility filings; some voltages and owners are
-    missing.</li>
-  </ul>
-  <p class="about-foot">In short: trust the map for what exists and roughly where it is; treat costs
-  and grid edges as informed estimates. The repository's README carries the full source list and
-  licenses.</p>
 `;
 about.append(aboutPanel);
 app.append(about);
