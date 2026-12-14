@@ -37,6 +37,31 @@ interface MapFile {
   bounds: number[];
 }
 
+interface LinesFile {
+  lines: LineRecord[];
+  ties: TieRecord[];
+}
+
+interface LineRecord {
+  v: number | null;
+  c: string;
+  o: string;
+  s1: string;
+  s2: string;
+  dc: boolean;
+  km: number | null;
+  pts: number[];
+}
+
+interface TieRecord {
+  n: string;
+  mw: number;
+  kv: string;
+  owner: string;
+  pts: number[][];
+  src: string;
+}
+
 // Display type -> colour. Shared with the legend.
 const TYPE_COLORS: Record<string, string> = {
   coal: '#9aa3af',
@@ -162,16 +187,28 @@ let mapBounds: [number, number, number, number] = [-125, 24, -66, 50];
 let westLabel: [number, number] = [-117, 40];
 let ercotLabel: [number, number] = [-99, 31];
 let eastLabel: [number, number] = [-95, 37];
+let lines: LineRecord[] = [];
+let lineXY: Float32Array[] = [];
+let ties: TieRecord[] = [];
+let tieXY: Float32Array[] = [];
 
 async function loadData(): Promise<void> {
-  const [plantsRes, mapRes] = await Promise.all([
+  const [plantsRes, mapRes, linesRes] = await Promise.all([
     fetch('./data/plants.json'),
     fetch('./data/map.json'),
+    fetch('./data/lines.json'),
   ]);
   if (!plantsRes.ok) throw new Error(`plants.json: HTTP ${plantsRes.status}`);
   if (!mapRes.ok) throw new Error(`map.json: HTTP ${mapRes.status}`);
+  if (!linesRes.ok) throw new Error(`lines.json: HTTP ${linesRes.status}`);
   const plantsFile = (await plantsRes.json()) as PlantsFile;
   const map = (await mapRes.json()) as MapFile;
+  const linesFile = (await linesRes.json()) as LinesFile;
+
+  lines = linesFile.lines;
+  lineXY = lines.map((line) => projectRing(line.pts));
+  ties = linesFile.ties;
+  tieXY = ties.map((tie) => projectRing(tie.pts.flat()));
 
   plants = plantsFile.plants;
   plantXY = new Float64Array(plants.length * 2);
@@ -261,10 +298,27 @@ function buildLegend(): void {
     typesRow.append(chip);
   }
 
+  const lineRow = document.createElement('div');
+  lineRow.className = 'types';
+  for (const [label, color] of [
+    ['345 kV line', 'rgba(148, 163, 184, 0.55)'],
+    ['500 kV line', 'rgba(103, 232, 249, 0.6)'],
+    ['765 kV line', 'rgba(165, 180, 252, 0.75)'],
+    ['HVDC tie', 'rgba(250, 204, 21, 0.9)'],
+  ] as [string, string][]) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = color;
+    chip.append(swatch, label);
+    lineRow.append(chip);
+  }
+
   const hint = document.createElement('span');
   hint.className = 'hint';
   hint.textContent = 'Dot size = nameplate capacity';
-  legend.append(grids, typesRow, hint);
+  legend.append(grids, typesRow, lineRow, hint);
   legend.hidden = false;
 }
 
@@ -546,10 +600,61 @@ function drawIcon(type: string, x: number, y: number, r: number, t: number): voi
 }
 
 // ---------------------------------------------------------------------------
+// Transmission-line helpers.
+// ---------------------------------------------------------------------------
+function lineWidthFor(line: LineRecord): number {
+  if (line.dc) return 1.8;
+  if (line.c === '735 AND ABOVE') return 2.4;
+  if (line.c === '500') return 1.7;
+  return 1.1;
+}
+
+function lineColorFor(line: LineRecord): string {
+  if (line.dc) return 'rgba(250, 204, 21, 0.7)';
+  if (line.c === '735 AND ABOVE') return 'rgba(165, 180, 252, 0.6)';
+  if (line.c === '500') return 'rgba(103, 232, 249, 0.45)';
+  return 'rgba(148, 163, 184, 0.35)';
+}
+
+function cleanSub(name: string): string {
+  if (name === '') return '';
+  if (/^(NOT AVAILABLE|UNKNOWN\d*)$/i.test(name)) return '';
+  return name;
+}
+
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = dx * dx + dy * dy;
+  let t = len > 0 ? ((px - x1) * dx + (py - y1) * dy) / len : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function distToPolyline(mx: number, my: number, ring: Float32Array): number {
+  let best = Infinity;
+  for (let i = 2; i < ring.length; i += 2) {
+    const d = distToSegment(
+      mx,
+      my,
+      sx(ring[i - 2] as number),
+      sy(ring[i - 1] as number),
+      sx(ring[i] as number),
+      sy(ring[i + 1] as number),
+    );
+    if (d < best) best = d;
+    if (best === 0) break;
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------
 // Drawing.
 // ---------------------------------------------------------------------------
 let drawQueued = false;
 let hovered = -1;
+let hoverLine = -1;
+let hoverTie = -1;
 let drawCount = 0;
 let animating = false;
 let loopRunning = false;
@@ -645,6 +750,47 @@ function draw(): void {
 
   // State boundaries.
   strokeRings(stateRings, 0.75, 'rgba(148, 163, 184, 0.16)');
+
+  // Transmission lines: the interstate backbone, drawn under the plants.
+  for (let i = 0; i < lines.length; i++) {
+    const ring = lineXY[i];
+    const line = lines[i];
+    if (ring === undefined || line === undefined || ring.length < 4) continue;
+    ctx.beginPath();
+    ctx.moveTo(sx(ring[0] as number), sy(ring[1] as number));
+    for (let p = 2; p < ring.length; p += 2) {
+      ctx.lineTo(sx(ring[p] as number), sy(ring[p + 1] as number));
+    }
+    const hot = i === hoverLine;
+    ctx.lineWidth = lineWidthFor(line) + (hot ? 1.4 : 0);
+    ctx.strokeStyle = hot ? 'rgba(241, 245, 249, 0.95)' : lineColorFor(line);
+    ctx.stroke();
+  }
+  // Curated HVDC ties, labelled by name.
+  for (let i = 0; i < tieXY.length; i++) {
+    const ring = tieXY[i];
+    const tie = ties[i];
+    if (ring === undefined || tie === undefined || ring.length < 4) continue;
+    ctx.beginPath();
+    ctx.moveTo(sx(ring[0] as number), sy(ring[1] as number));
+    for (let p = 2; p < ring.length; p += 2) {
+      ctx.lineTo(sx(ring[p] as number), sy(ring[p + 1] as number));
+    }
+    ctx.lineWidth = (i === hoverTie ? 3.2 : 2.2);
+    ctx.strokeStyle = i === hoverTie ? 'rgba(255, 255, 255, 0.95)' : 'rgba(250, 204, 21, 0.85)';
+    ctx.stroke();
+    const mid = ((ring.length / 2) | 0) & ~1;
+    const lx = sx(ring[mid] as number);
+    const ly = sy(ring[(mid + 1) as number] as number);
+    ctx.font = '600 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(7, 11, 20, 0.85)';
+    ctx.strokeText(tie.n, lx, ly - 4);
+    ctx.fillStyle = 'rgba(253, 230, 138, 0.95)';
+    ctx.fillText(tie.n, lx, ly - 4);
+  }
 
   // Plants: dots when far, animated icons when close.
   const margin = 16;
@@ -774,28 +920,77 @@ let hoverY = 0;
 
 function updateCard(): void {
   const plant = hovered >= 0 ? plants[hovered] : undefined;
-  if (plant === undefined || dragging) {
+  if ((plant === undefined && hoverLine < 0 && hoverTie < 0) || dragging) {
     card.hidden = true;
     return;
   }
   card.replaceChildren();
-  const head = document.createElement('div');
-  head.className = 'card-title';
-  const dot = document.createElement('span');
-  dot.className = 'dot';
-  dot.style.background = TYPE_COLORS[plant.t] ?? '#94a3b8';
-  const name = document.createElement('strong');
-  name.textContent = plant.n;
-  head.append(dot, name);
-  const sub = document.createElement('div');
-  sub.className = 'card-sub';
-  sub.textContent = `${TYPE_LABELS[plant.t] ?? plant.t} · ${GRID_LABELS[plant.g] ?? plant.g} · ${plant.st}`;
-  card.append(head, sub);
-  card.append(cardRow('In service', serviceText(plant)));
-  card.append(cardRow('Capacity', capacityText(plant.mw)));
-  const [cost, costNote] = costText(plant);
-  card.append(cardRow('Cost', cost, costNote));
-  if (plant.u !== '') card.append(cardRow('Operator', plant.u));
+  if (plant !== undefined) {
+    const head = document.createElement('div');
+    head.className = 'card-title';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = TYPE_COLORS[plant.t] ?? '#94a3b8';
+    const name = document.createElement('strong');
+    name.textContent = plant.n;
+    head.append(dot, name);
+    const sub = document.createElement('div');
+    sub.className = 'card-sub';
+    sub.textContent = `${TYPE_LABELS[plant.t] ?? plant.t} · ${GRID_LABELS[plant.g] ?? plant.g} · ${plant.st}`;
+    card.append(head, sub);
+    card.append(cardRow('In service', serviceText(plant)));
+    card.append(cardRow('Capacity', capacityText(plant.mw)));
+    const [cost, costNote] = costText(plant);
+    card.append(cardRow('Cost', cost, costNote));
+    if (plant.u !== '') card.append(cardRow('Operator', plant.u));
+  } else if (hoverTie >= 0) {
+    const tie = ties[hoverTie];
+    if (tie === undefined) {
+      card.hidden = true;
+      return;
+    }
+    const head = document.createElement('div');
+    head.className = 'card-title';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = '#facc15';
+    const name = document.createElement('strong');
+    name.textContent = tie.n;
+    head.append(dot, name);
+    const sub = document.createElement('div');
+    sub.className = 'card-sub';
+    sub.textContent = 'HVDC interconnection tie';
+    card.append(head, sub);
+    card.append(cardRow('Capacity', `${tie.mw.toLocaleString('en-US')} MW`));
+    card.append(cardRow('Voltage', tie.kv));
+    if (tie.owner !== '') card.append(cardRow('Owner', tie.owner));
+    card.append(cardRow('Source', tie.src));
+  } else {
+    const line = lines[hoverLine];
+    if (line === undefined) {
+      card.hidden = true;
+      return;
+    }
+    const head = document.createElement('div');
+    head.className = 'card-title';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = line.dc ? '#facc15' : '#67e8f9';
+    const name = document.createElement('strong');
+    name.textContent = line.dc ? 'HVDC link' : `${line.v ?? '?'} kV transmission line`;
+    head.append(dot, name);
+    const sub = document.createElement('div');
+    sub.className = 'card-sub';
+    sub.textContent = line.dc ? 'DC interconnection, HIFLD' : `${line.c} kV class, in service`;
+    card.append(head, sub);
+    const s1 = cleanSub(line.s1);
+    const s2 = cleanSub(line.s2);
+    if (s1 !== '' || s2 !== '') {
+      card.append(cardRow('Between', s1 !== '' && s2 !== '' ? `${s1} ↔ ${s2}` : s1 !== '' ? s1 : s2));
+    }
+    if (line.o !== '') card.append(cardRow('Owner', line.o));
+    if (line.km !== null) card.append(cardRow('Length', `${line.km.toLocaleString('en-US')} km`));
+  }
   card.hidden = false;
   positionCard();
 }
@@ -855,33 +1050,70 @@ canvas.addEventListener('pointermove', (event) => {
     }
     return;
   }
-  // Hover: nearest plant within a few pixels.
+  // Hover: nearest edge wins — plant dot, tie line or transmission line.
   const rect = canvas.getBoundingClientRect();
   const mx = event.clientX - rect.left;
   const my = event.clientY - rect.top;
-  let best = -1;
-  let bestD = Infinity;
+  let plantBest = -1;
+  let plantD = Infinity;
   for (let i = 0; i < plants.length; i++) {
     const dx = sx(plantXY[i * 2] as number) - mx;
     if (dx > 24 || dx < -24) continue;
     const dy = sy(plantXY[i * 2 + 1] as number) - my;
     if (dy > 24 || dy < -24) continue;
-    const d = dx * dx + dy * dy;
-    if (d < bestD) {
-      bestD = d;
-      best = i;
+    const d = Math.hypot(dx, dy);
+    if (d < plantD) {
+      plantD = d;
+      plantBest = i;
     }
   }
-  const threshold = Math.max(10, (plants[best]?.mw ?? 0) > 0 ? radiusFor(plants[best]?.mw ?? 0) + 4 : 10);
-  const next = bestD <= threshold * threshold ? best : -1;
+  let tieBest = -1;
+  let tieD = Infinity;
+  for (let i = 0; i < tieXY.length; i++) {
+    const ring = tieXY[i];
+    if (ring === undefined) continue;
+    const d = distToPolyline(mx, my, ring);
+    if (d < tieD) {
+      tieD = d;
+      tieBest = i;
+    }
+  }
+  let lineBest = -1;
+  let lineD = Infinity;
+  for (let i = 0; i < lines.length; i++) {
+    const ring = lineXY[i];
+    if (ring === undefined) continue;
+    const d = distToPolyline(mx, my, ring);
+    if (d < lineD) {
+      lineD = d;
+      lineBest = i;
+    }
+  }
+  // Distances to the edge of each thing; plants get a 2px bias so hovering a
+  // dot still shows the plant when the cursor is basically on it.
+  const plantEff = plantBest >= 0 ? plantD - radiusFor(plants[plantBest]?.mw ?? 0) - 2 : Infinity;
+  const tieEff = tieBest >= 0 && tieD < 8 ? tieD - 4 : Infinity;
+  const lineEff =
+    lineBest >= 0 && lineD < Math.max(5, lineWidthFor(lines[lineBest] as LineRecord) + 3)
+      ? lineD - (lineWidthFor(lines[lineBest] as LineRecord) + 2)
+      : Infinity;
+  let next = -1;
+  let nextTie = -1;
+  let nextLine = -1;
+  if (plantEff <= tieEff && plantEff <= lineEff) next = plantBest;
+  else if (tieEff <= lineEff) nextTie = tieBest;
+  else nextLine = lineBest;
   hoverX = mx;
   hoverY = my;
-  if (next !== hovered) {
+  const anyHover = next !== -1 || nextTie !== -1 || nextLine !== -1;
+  if (next !== hovered || nextTie !== hoverTie || nextLine !== hoverLine) {
     hovered = next;
-    canvas.classList.toggle('hovering', hovered >= 0);
+    hoverTie = nextTie;
+    hoverLine = nextLine;
+    canvas.classList.toggle('hovering', anyHover);
     requestDraw();
     updateCard();
-  } else if (hovered >= 0) {
+  } else if (anyHover) {
     positionCard();
   }
 });
@@ -899,8 +1131,10 @@ canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('pointerleave', (event) => {
   endPointer(event);
-  if (hovered >= 0) {
+  if (hovered >= 0 || hoverLine >= 0 || hoverTie >= 0) {
     hovered = -1;
+    hoverLine = -1;
+    hoverTie = -1;
     canvas.classList.remove('hovering');
     requestDraw();
   }
@@ -958,6 +1192,91 @@ loadData()
         return { k, tx, ty, hovered, plants: plants.length, drawCount, nationRings: nationRings.length, animating, zoom: k / kFit };
       },
       drawNow: () => draw(),
+      rawDist: (x: number, y: number) => {
+        let tieD = Infinity;
+        for (let i = 0; i < tieXY.length; i++) {
+          const ring = tieXY[i];
+          if (ring === undefined) continue;
+          const d = distToPolyline(x, y, ring);
+          if (d < tieD) tieD = d;
+        }
+        let lineD = Infinity;
+        for (let i = 0; i < lineXY.length; i++) {
+          const ring = lineXY[i];
+          if (ring === undefined) continue;
+          const d = distToPolyline(x, y, ring);
+          if (d < lineD) lineD = d;
+        }
+        return { tieXYlen: tieXY.length, lineXYlen: lineXY.length, tieD, lineD, tie0: tieXY[0]?.length ?? -1 };
+      },
+      probe: (x: number, y: number) => {
+        let plantBest = -1;
+        let plantD = Infinity;
+        for (let i = 0; i < plants.length; i++) {
+          const dx = sx(plantXY[i * 2] as number) - x;
+          if (dx > 24 || dx < -24) continue;
+          const dy = sy(plantXY[i * 2 + 1] as number) - y;
+          if (dy > 24 || dy < -24) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < plantD) {
+            plantD = d;
+            plantBest = i;
+          }
+        }
+        let tieBest = -1;
+        let tieD = Infinity;
+        for (let i = 0; i < tieXY.length; i++) {
+          const ring = tieXY[i];
+          if (ring === undefined) continue;
+          const d = distToPolyline(x, y, ring);
+          if (d < tieD) {
+            tieD = d;
+            tieBest = i;
+          }
+        }
+        let lineBest = -1;
+        let lineD = Infinity;
+        for (let i = 0; i < lines.length; i++) {
+          const ring = lineXY[i];
+          if (ring === undefined) continue;
+          const d = distToPolyline(x, y, ring);
+          if (d < lineD) {
+            lineD = d;
+            lineBest = i;
+          }
+        }
+        const plantEff = plantBest >= 0 ? plantD - radiusFor(plants[plantBest]?.mw ?? 0) - 2 : Infinity;
+        const tieEff = tieBest >= 0 && tieD < 8 ? tieD - 4 : Infinity;
+        const lineEff =
+          lineBest >= 0 && lineD < Math.max(5, lineWidthFor(lines[lineBest] as LineRecord) + 3)
+            ? lineD - (lineWidthFor(lines[lineBest] as LineRecord) + 2)
+            : Infinity;
+        let kind = 'none';
+        if (plantEff <= tieEff && plantEff <= lineEff) kind = plantBest >= 0 ? 'plant' : 'none';
+        else if (tieEff <= lineEff) kind = tieBest >= 0 ? 'tie' : 'none';
+        else kind = lineBest >= 0 ? 'line' : 'none';
+        return {
+          kind,
+          plant: kind === 'plant' ? plantBest : -1,
+          tie: kind === 'tie' ? tieBest : -1,
+          line: kind === 'line' ? lineBest : -1,
+          plantEff,
+          tieEff,
+          lineEff,
+        };
+      },
+      lineAt: (i: number) => {
+        const ring = lineXY[i];
+        if (ring === undefined) return null;
+        const mid = ((ring.length / 2) | 0) & ~1;
+        return { sx: sx(ring[mid] as number), sy: sy(ring[(mid + 1) as number] as number), c: lines[i]?.c };
+      },
+      tieAt: (i: number) => {
+        const ring = tieXY[i];
+        if (ring === undefined) return null;
+        const mid = ((ring.length / 2) | 0) & ~1;
+        return { sx: sx(ring[mid] as number), sy: sy(ring[(mid + 1) as number] as number), n: ties[i]?.n };
+      },
       plantAt: (i: number) => ({
         sx: sx(plantXY[i * 2] as number),
         sy: sy(plantXY[i * 2 + 1] as number),

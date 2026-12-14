@@ -23,11 +23,10 @@ pyarrow >= 19, shapely 2.x). Run from the repository root:
 from __future__ import annotations
 
 import datetime as dt
-import io
 import json
+import math
 import sys
 import urllib.request
-import zipfile
 from collections import Counter
 from pathlib import Path
 
@@ -366,12 +365,12 @@ def rings_flat(geometry) -> list[list[float]]:
     return out
 
 
-def build_map() -> dict:
+def load_states() -> tuple[list[tuple[dict, Polygon]], object]:
+    """The 48 states + DC as (properties, geometry) pairs, plus their union."""
     fetch(SOURCES["states"], CACHE / "states-10m.json")
     topo = json.loads((CACHE / "states-10m.json").read_text())
     states_geo = decode_topojson(topo, "states")
 
-    # us-atlas 'states' is a GeometryCollection of one Polygon per state.
     kept: list[tuple[dict, Polygon]] = []
     for node, geometry in zip(topo["objects"]["states"].get("geometries", []), states_geo):
         properties = node.get("properties", {})
@@ -382,8 +381,11 @@ def build_map() -> dict:
         if geometry is None:
             continue
         kept.append((properties, geometry))
+    return kept, unary_union([geometry for _, geometry in kept])
 
-    union = unary_union([geometry for _, geometry in kept])
+
+def build_map() -> dict:
+    states, union = load_states()
 
     # NERC footprints: TRE (ERCOT) and WECC (Western), clipped to the lower 48.
     fetch(SOURCES["nerc"] + "/query?where=NERC%20IN%20(%27TRE%27,%27WECC%27)&outFields=NERC&f=geojson&outSR=4326",
@@ -400,7 +402,7 @@ def build_map() -> dict:
             footprints[key].extend(rings_flat(clipped))
 
     states_out = []
-    for properties, geometry in kept:
+    for properties, geometry in states:
         name = properties.get("name", "")
         simplified = simplify(geometry, 0.008)
         if simplified is None:
@@ -427,6 +429,113 @@ def build_map() -> dict:
 
 
 # --------------------------------------------------------------------------
+# Transmission lines
+# --------------------------------------------------------------------------
+
+# HIFLD Electric Power Transmission Lines (US Dept. of Homeland Security,
+# public domain). The HIFLD Open portal closed in 2025; this is the last
+# public version, mirrored by PEDP (Inter-university Consortium for Political
+# and Social Research).
+LINES_URL = (
+    "https://hifld.publicenvirodata.org/storage/hifld/transmission-lines-1/"
+    "transmission-lines-1/v1.0.0/geoparquet/transmission-lines-1.parquet"
+)
+
+# Hand-curated high-voltage direct-current ties: the interconnections between
+# the grids that HIFLD does not name. Capacities from the operators / EIA.
+HVDC_TIES = [
+    {
+        "n": "Pacific DC Intertie",
+        "mw": 3100,
+        "kv": "±500 kV DC",
+        "owner": "Bonneville Power Administration",
+        "pts": [[-121.47, 45.66], [-120.2, 44.0], [-118.9, 40.0], [-118.44, 34.3]],
+        "src": "BPA; https://www.bpa.gov/transmission/pacdc",
+    },
+    {
+        "n": "Cross Sound Cable",
+        "mw": 330,
+        "kv": "±150 kV DC",
+        "owner": "Cross Sound Cable Company",
+        "pts": [[-72.53, 41.29], [-72.9, 41.1], [-73.3, 40.95], [-73.44, 40.86]],
+        "src": "https://en.wikipedia.org/wiki/Cross_Sound_Cable",
+    },
+    {
+        "n": "Champlain Hudson Power Express",
+        "mw": 1000,
+        "kv": "±300 kV DC",
+        "owner": "Champlain Hudson Power LLC",
+        "pts": [[-73.2, 44.9], [-73.4, 44.0], [-73.6, 43.0], [-73.75, 42.0], [-73.9, 40.9], [-73.92, 40.76]],
+        "src": "https://en.wikipedia.org/wiki/Champlain_Hudson_Power_Express",
+    },
+]
+
+
+def build_lines() -> dict:
+    """In-service HIFLD segments of 345 kV and above that cross a state line,
+    plus every in-service DC segment, simplified into flat coordinate lists."""
+    from shapely import STRtree
+    from shapely import wkb as shapely_wkb
+
+    path = CACHE / "transmission-lines-1.parquet"
+    fetch(LINES_URL, path)
+    df = pd.read_parquet(path)
+    service = df[df["STATUS"] == "IN SERVICE"]
+    high = service[
+        service["VOLT_CLASS"].isin(["345", "500", "735 AND ABOVE"]) | (service["VOLTAGE"] >= 345)
+    ]
+    direct = service[service["VOLT_CLASS"] == "DC"]
+
+    _, union = load_states()
+    states, _ = load_states()
+    state_polys = [geometry for _, geometry in states]
+    tree = STRtree(state_polys)
+
+    def crosses_states(geometry) -> bool:
+        hits = tree.query(geometry, predicate="intersects")
+        return len({int(h) for h in hits}) >= 2
+
+    lines: list[dict] = []
+    for _, row in pd.concat([high, direct]).iterrows():
+        raw = row["geometry"]
+        geometry = shapely_wkb.loads(raw) if isinstance(raw, (bytes, memoryview)) else raw
+        if geometry is None or geometry.is_empty:
+            continue
+        is_dc = row["VOLT_CLASS"] == "DC"
+        if not is_dc and not crosses_states(geometry):
+            continue
+        simplified = simplify(geometry, 0.02)
+        if simplified is None:
+            continue
+        coords = list(simplified.coords)
+        pts: list[float] = []
+        km = 0.0
+        for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
+            pts.append(round(x1, 3))
+            pts.append(round(y1, 3))
+            km += math.hypot(
+                (y2 - y1) * 111.0,
+                (x2 - x1) * 111.0 * math.cos(math.radians((y1 + y2) / 2)),
+            )
+        pts.append(round(coords[-1][0], 3))
+        pts.append(round(coords[-1][1], 3))
+        lines.append(
+            {
+                "v": None if pd.isna(row["VOLTAGE"]) else round(float(row["VOLTAGE"]), 0),
+                "c": str(row["VOLT_CLASS"]),
+                "o": "" if pd.isna(row["OWNER"]) else str(row["OWNER"]),
+                "s1": "" if pd.isna(row["SUB_1"]) else str(row["SUB_1"]),
+                "s2": "" if pd.isna(row["SUB_2"]) else str(row["SUB_2"]),
+                "dc": bool(is_dc),
+                "km": round(km, 0),
+                "pts": pts,
+            }
+        )
+    lines.sort(key=lambda line: (line["v"] or 0) * -1)
+    return {"lines": lines, "ties": HVDC_TIES}
+
+
+# --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
 
@@ -441,6 +550,10 @@ def main() -> int:
     print("building map ...")
     map_data = build_map()
     print(f"  {len(map_data['states'])} states")
+
+    print("building transmission lines ...")
+    lines_data = build_lines()
+    print(f"  {len(lines_data['lines'])} state-crossing 345kV+ segments, {len(lines_data['ties'])} curated ties")
 
     # Sanity: every ring must be a flat list of finite numbers.
     def check(rings: list, where: str) -> None:
@@ -479,6 +592,11 @@ def main() -> int:
                 "url": "https://environmentdashboard.org/data/lcoe/eia-aeo-2026/new-plants-us",
                 "license": "U.S. Government work, public domain",
             },
+            {
+                "name": "HIFLD Electric Power Transmission Lines (last public version, via PEDP mirror)",
+                "url": "https://hifld.publicenvirodata.org/collections/hifld/datasets/transmission-lines-1",
+                "license": "U.S. Government work, public domain",
+            },
         ],
         "notes": [
             "Plants: EIA-860 'existing' (operating) generators with nameplate capacity >= 1 MW, aggregated to plant level; lower 48 states + DC only.",
@@ -491,6 +609,7 @@ def main() -> int:
 
     (OUT / "plants.json").write_text(json.dumps({"asOf": plant_stats["asOf"], "plants": plants}, separators=(",", ":")))
     (OUT / "map.json").write_text(json.dumps(map_data, separators=(",", ":")))
+    (OUT / "lines.json").write_text(json.dumps(lines_data, separators=(",", ":")))
     (OUT / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
     print(f"wrote {OUT}/plants.json ({(OUT / 'plants.json').stat().st_size / 1e6:.2f} MB), "
           f"map.json ({(OUT / 'map.json').stat().st_size / 1e6:.2f} MB), meta.json")
