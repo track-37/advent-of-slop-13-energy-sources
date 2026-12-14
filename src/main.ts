@@ -685,6 +685,91 @@ function distToPolyline(mx: number, my: number, ring: Float32Array): number {
 }
 
 // ---------------------------------------------------------------------------
+// Hover / click target: nearest edge wins — plant dot, tie line or line.
+// ---------------------------------------------------------------------------
+type Target = { kind: 'plant' | 'tie' | 'line'; index: number } | null;
+
+function pickTarget(mx: number, my: number): Target {
+  let plantBest = -1;
+  let plantD = Infinity;
+  for (let i = 0; i < plants.length; i++) {
+    const candidate = plants[i];
+    if (candidate === undefined || !plantVisible(candidate)) continue;
+    const dx = sx(plantXY[i * 2] as number) - mx;
+    if (dx > 24 || dx < -24) continue;
+    const dy = sy(plantXY[i * 2 + 1] as number) - my;
+    if (dy > 24 || dy < -24) continue;
+    const d = Math.hypot(dx, dy);
+    if (d < plantD) {
+      plantD = d;
+      plantBest = i;
+    }
+  }
+  let tieBest = -1;
+  let tieD = Infinity;
+  for (let i = 0; i < tieXY.length; i++) {
+    const ring = tieXY[i];
+    if (ring === undefined) continue;
+    const d = distToPolyline(mx, my, ring);
+    if (d < tieD) {
+      tieD = d;
+      tieBest = i;
+    }
+  }
+  let lineBest = -1;
+  let lineD = Infinity;
+  for (let i = 0; i < lines.length; i++) {
+    const ring = lineXY[i];
+    if (ring === undefined) continue;
+    const d = distToPolyline(mx, my, ring);
+    if (d < lineD) {
+      lineD = d;
+      lineBest = i;
+    }
+  }
+  // Distances to the edge of each thing; plants get a 2px bias so hovering a
+  // dot still shows the plant when the cursor is basically on it.
+  const plantEff = plantBest >= 0 ? plantD - radiusFor(plants[plantBest]?.mw ?? 0) - 2 : Infinity;
+  const tieEff = tieBest >= 0 && tieD < 8 ? tieD - 4 : Infinity;
+  const lineEff =
+    lineBest >= 0 && lineD < Math.max(5, lineWidthFor(lines[lineBest] as LineRecord) + 3)
+      ? lineD - (lineWidthFor(lines[lineBest] as LineRecord) + 2)
+      : Infinity;
+  if (plantEff <= tieEff && plantEff <= lineEff) {
+    return plantBest >= 0 ? { kind: 'plant', index: plantBest } : null;
+  }
+  if (tieEff <= lineEff) {
+    return tieBest >= 0 ? { kind: 'tie', index: tieBest } : null;
+  }
+  return lineBest >= 0 ? { kind: 'line', index: lineBest } : null;
+}
+
+function midOf(pts: number[]): [number, number] {
+  const mid = ((pts.length / 2) | 0) & ~1;
+  return [pts[mid] ?? 0, pts[(mid + 1) as number] ?? 0];
+}
+
+function targetCoords(target: NonNullable<Target>): [number, number] {
+  if (target.kind === 'plant') {
+    const plant = plants[target.index];
+    return plant === undefined ? [0, 0] : [plant.lon, plant.lat];
+  }
+  if (target.kind === 'tie') {
+    // Ties store [lon, lat] pairs; lines store a flat list.
+    const pts = ties[target.index]?.pts ?? [];
+    const pair = pts[Math.floor(pts.length / 2)] ?? pts[0] ?? [0, 0];
+    return [pair[0] ?? 0, pair[1] ?? 0];
+  }
+  return midOf(lines[target.index]?.pts ?? []);
+}
+
+function osmUrl(lat: number, lon: number): string {
+  const a = lat.toFixed(4);
+  const o = lon.toFixed(4);
+  return `https://www.openstreetmap.org/?mlat=${a}&mlon=${o}#map=13/${a}/${o}`;
+}
+
+// ---------------------------------------------------------------------------
 // Drawing.
 // ---------------------------------------------------------------------------
 let drawQueued = false;
@@ -881,6 +966,32 @@ function draw(): void {
     ctx.lineWidth = 1.5;
     ctx.stroke();
   }
+  // A pinned target keeps its ring even when the cursor is elsewhere.
+  if (pinned !== null) {
+    let x = 0;
+    let y = 0;
+    let r = 6;
+    if (pinned.kind === 'plant') {
+      const plant = plants[pinned.index];
+      if (plant !== undefined) {
+        x = sx(plantXY[pinned.index * 2] as number);
+        y = sy(plantXY[pinned.index * 2 + 1] as number);
+        r = radiusFor(plant.mw) + 4;
+      }
+    } else {
+      const ring = pinned.kind === 'tie' ? tieXY[pinned.index] : lineXY[pinned.index];
+      if (ring !== undefined && ring.length >= 4) {
+        const [mx2, my2] = midOf(Array.from(ring));
+        x = sx(mx2);
+        y = sy(my2);
+      }
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.9)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
   ensureLoop();
 }
 
@@ -945,71 +1056,117 @@ function cardRow(label: string, value: string, note?: string): HTMLElement {
 let hoverX = 0;
 let hoverY = 0;
 
+function cardTarget(): Target {
+  if (pinned !== null) return pinned;
+  if (hovered >= 0) return { kind: 'plant', index: hovered };
+  if (hoverTie >= 0) return { kind: 'tie', index: hoverTie };
+  if (hoverLine >= 0) return { kind: 'line', index: hoverLine };
+  return null;
+}
+
+const PIN_SVG =
+  'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5S10.62 6.5 12 6.5s2.5 1.12 2.5 2.5S13.38 11.5 12 11.5z';
+
+function cardHeader(dotColor: string, title: string, target: NonNullable<Target>): HTMLElement {
+  const head = document.createElement('div');
+  head.className = 'card-title';
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  dot.style.background = dotColor;
+  const name = document.createElement('strong');
+  name.textContent = title;
+  head.append(dot, name);
+
+  const actions = document.createElement('span');
+  actions.className = 'card-actions';
+  const [lon, lat] = targetCoords(target);
+  const pin = document.createElement('a');
+  pin.className = 'card-pin';
+  pin.href = osmUrl(lat, lon);
+  pin.target = '_blank';
+  pin.rel = 'noopener';
+  pin.setAttribute('aria-label', 'Open this location in OpenStreetMap');
+  pin.title = 'Open in OpenStreetMap';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', PIN_SVG);
+  svg.append(path);
+  pin.append(svg);
+  actions.append(pin);
+
+  if (pinned !== null) {
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'card-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', 'Unpin this card');
+    close.title = 'Unpin';
+    close.addEventListener('click', () => {
+      pinned = null;
+      updateCard();
+      requestDraw();
+    });
+    actions.append(close);
+  }
+  head.append(actions);
+  return head;
+}
+
 function updateCard(): void {
-  const plant = hovered >= 0 ? plants[hovered] : undefined;
-  if ((plant === undefined && hoverLine < 0 && hoverTie < 0) || dragging) {
+  const target = cardTarget();
+  if (target === null || (dragging && pinned === null)) {
     card.hidden = true;
     return;
   }
   card.replaceChildren();
-  if (plant !== undefined) {
-    const head = document.createElement('div');
-    head.className = 'card-title';
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    dot.style.background = TYPE_COLORS[plant.t] ?? '#94a3b8';
-    const name = document.createElement('strong');
-    name.textContent = plant.n;
-    head.append(dot, name);
+  if (target.kind === 'plant') {
+    const plant = plants[target.index];
+    if (plant === undefined) {
+      card.hidden = true;
+      return;
+    }
+    card.append(
+      cardHeader(TYPE_COLORS[plant.t] ?? '#94a3b8', plant.n, target),
+    );
     const sub = document.createElement('div');
     sub.className = 'card-sub';
     sub.textContent = `${TYPE_LABELS[plant.t] ?? plant.t} · ${GRID_LABELS[plant.g] ?? plant.g} · ${plant.st}`;
-    card.append(head, sub);
+    card.append(sub);
     card.append(cardRow('In service', serviceText(plant)));
     card.append(cardRow('Capacity', capacityText(plant.mw)));
     const [cost, costNote] = costText(plant);
     card.append(cardRow('Cost', cost, costNote));
     if (plant.u !== '') card.append(cardRow('Operator', plant.u));
-  } else if (hoverTie >= 0) {
-    const tie = ties[hoverTie];
+  } else if (target.kind === 'tie') {
+    const tie = ties[target.index];
     if (tie === undefined) {
       card.hidden = true;
       return;
     }
-    const head = document.createElement('div');
-    head.className = 'card-title';
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    dot.style.background = '#facc15';
-    const name = document.createElement('strong');
-    name.textContent = tie.n;
-    head.append(dot, name);
+    card.append(cardHeader('#facc15', tie.n, target));
     const sub = document.createElement('div');
     sub.className = 'card-sub';
     sub.textContent = 'HVDC interconnection tie';
-    card.append(head, sub);
+    card.append(sub);
     card.append(cardRow('Capacity', `${tie.mw.toLocaleString('en-US')} MW`));
     card.append(cardRow('Voltage', tie.kv));
     if (tie.owner !== '') card.append(cardRow('Owner', tie.owner));
     card.append(cardRow('Source', tie.src));
   } else {
-    const line = lines[hoverLine];
+    const line = lines[target.index];
     if (line === undefined) {
       card.hidden = true;
       return;
     }
-    const head = document.createElement('div');
-    head.className = 'card-title';
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    dot.style.background = line.dc ? '#facc15' : '#67e8f9';
-    const name = document.createElement('strong');
-    name.textContent = line.dc ? 'HVDC link' : `${line.v ?? '?'} kV transmission line`;
-    head.append(dot, name);
+    card.append(
+      cardHeader(line.dc ? '#facc15' : '#67e8f9', line.dc ? 'HVDC link' : `${line.v ?? '?'} kV transmission line`, target),
+    );
     const sub = document.createElement('div');
     sub.className = 'card-sub';
     sub.textContent = line.dc ? 'DC interconnection, HIFLD' : `${line.c} kV class, in service`;
-    card.append(head, sub);
+    card.append(sub);
     const s1 = cleanSub(line.s1);
     const s2 = cleanSub(line.s2);
     if (s1 !== '' || s2 !== '') {
@@ -1041,14 +1198,19 @@ function positionCard(): void {
 const pointers = new Map<number, { x: number; y: number }>();
 let dragging = false;
 let pinchDist = 0;
+let pinned: Target = null;
+let downInfo: { x: number; y: number; t: number } | null = null;
 
 canvas.addEventListener('pointerdown', (event) => {
   canvas.setPointerCapture?.(event.pointerId);
+  if (pointers.size === 0) {
+    downInfo = { x: event.clientX, y: event.clientY, t: performance.now() };
+  }
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (pointers.size === 1) {
     dragging = true;
     canvas.classList.add('dragging');
-    card.hidden = true;
+    if (pinned === null) card.hidden = true;
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     pinchDist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
@@ -1081,57 +1243,10 @@ canvas.addEventListener('pointermove', (event) => {
   const rect = canvas.getBoundingClientRect();
   const mx = event.clientX - rect.left;
   const my = event.clientY - rect.top;
-  let plantBest = -1;
-  let plantD = Infinity;
-  for (let i = 0; i < plants.length; i++) {
-    const candidate = plants[i];
-    if (candidate === undefined || !plantVisible(candidate)) continue;
-    const dx = sx(plantXY[i * 2] as number) - mx;
-    if (dx > 24 || dx < -24) continue;
-    const dy = sy(plantXY[i * 2 + 1] as number) - my;
-    if (dy > 24 || dy < -24) continue;
-    const d = Math.hypot(dx, dy);
-    if (d < plantD) {
-      plantD = d;
-      plantBest = i;
-    }
-  }
-  let tieBest = -1;
-  let tieD = Infinity;
-  for (let i = 0; i < tieXY.length; i++) {
-    const ring = tieXY[i];
-    if (ring === undefined) continue;
-    const d = distToPolyline(mx, my, ring);
-    if (d < tieD) {
-      tieD = d;
-      tieBest = i;
-    }
-  }
-  let lineBest = -1;
-  let lineD = Infinity;
-  for (let i = 0; i < lines.length; i++) {
-    const ring = lineXY[i];
-    if (ring === undefined) continue;
-    const d = distToPolyline(mx, my, ring);
-    if (d < lineD) {
-      lineD = d;
-      lineBest = i;
-    }
-  }
-  // Distances to the edge of each thing; plants get a 2px bias so hovering a
-  // dot still shows the plant when the cursor is basically on it.
-  const plantEff = plantBest >= 0 ? plantD - radiusFor(plants[plantBest]?.mw ?? 0) - 2 : Infinity;
-  const tieEff = tieBest >= 0 && tieD < 8 ? tieD - 4 : Infinity;
-  const lineEff =
-    lineBest >= 0 && lineD < Math.max(5, lineWidthFor(lines[lineBest] as LineRecord) + 3)
-      ? lineD - (lineWidthFor(lines[lineBest] as LineRecord) + 2)
-      : Infinity;
-  let next = -1;
-  let nextTie = -1;
-  let nextLine = -1;
-  if (plantEff <= tieEff && plantEff <= lineEff) next = plantBest;
-  else if (tieEff <= lineEff) nextTie = tieBest;
-  else nextLine = lineBest;
+  const target = pickTarget(mx, my);
+  const next = target !== null && target.kind === 'plant' ? target.index : -1;
+  const nextTie = target !== null && target.kind === 'tie' ? target.index : -1;
+  const nextLine = target !== null && target.kind === 'line' ? target.index : -1;
   hoverX = mx;
   hoverY = my;
   const anyHover = next !== -1 || nextTie !== -1 || nextLine !== -1;
@@ -1148,7 +1263,24 @@ canvas.addEventListener('pointermove', (event) => {
 });
 
 function endPointer(event: PointerEvent): void {
+  const wasSingle = pointers.size === 1;
+  const down = downInfo;
   pointers.delete(event.pointerId);
+  // A press that barely moved and ended fast is a click: pin the thing under
+  // it, or unpin (empty map, or the same thing again).
+  if (wasSingle && down !== null) {
+    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+    if (moved < 6 && performance.now() - down.t < 500) {
+      const rect = canvas.getBoundingClientRect();
+      const target = pickTarget(event.clientX - rect.left, event.clientY - rect.top);
+      if (target === null) pinned = null;
+      else if (pinned !== null && pinned.kind === target.kind && pinned.index === target.index) pinned = null;
+      else pinned = target;
+      updateCard();
+      requestDraw();
+    }
+  }
+  downInfo = null;
   if (pointers.size === 0) {
     dragging = false;
     canvas.classList.remove('dragging');
@@ -1167,7 +1299,15 @@ canvas.addEventListener('pointerleave', (event) => {
     canvas.classList.remove('hovering');
     requestDraw();
   }
-  card.hidden = true;
+  if (pinned === null) card.hidden = true;
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && pinned !== null) {
+    pinned = null;
+    updateCard();
+    requestDraw();
+  }
 });
 
 function zoomAt(px: number, py: number, factor: number): void {
